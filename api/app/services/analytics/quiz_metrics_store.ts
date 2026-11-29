@@ -5,17 +5,27 @@ import {
   DEFINITION_VERSION,
   METRICS,
   METRIC_BY_KEY,
+  MIN_QUIZ_SAMPLE,
+  QUIZ_SEGMENT,
+  SETTLE,
   answerMetrics,
   attemptMetrics,
+  combine,
+  compareSameQuizzes,
   compareWindows,
   costMetrics,
   eventMetrics,
+  histVariance,
   impactWindows,
   isFinal,
+  outageDays,
+  quizOfSegment,
   type AttemptDevice,
   type AttemptRow,
   type CostDay,
+  type MetricEvent,
   type MetricRow,
+  type QuizTotals,
 } from '#services/analytics/quiz_metrics'
 import { allocate, type AnswerFacts, type DayActuals, type Rates } from '#services/analytics/quiz_allocation'
 import { providerActuals, ratesFor, type ProviderDbRow } from '#services/analytics/quiz_cost'
@@ -81,6 +91,36 @@ export function deviceMatcher(starts: QuizStart[]) {
     }
     if (found < 0 || list[found].at < atMs - START_MATCH.beforeMs) return null
     return { device: list[found].device, appVersion: list[found].appVersion }
+  }
+}
+
+/**
+ * What an attempt's own quiz events say about the device: they carry user_quiz_log_id, the
+ * phone OS the app reported (metadata.os, from the telemetry release on) and the session's
+ * device and app version. A firm link, where quiz_start is matched by time.
+ */
+export function attemptDevices(events: Pick<MetricEvent, 'logId' | 'os' | 'inApp' | 'device' | 'appVersion'>[]) {
+  const out = new Map<number, Required<AttemptDevice>>()
+  for (const e of events) {
+    if (e.logId === null) continue
+    const cur = out.get(e.logId) ?? { device: null, appVersion: null, os: null, inApp: false }
+    cur.os ??= e.os
+    cur.device ??= e.device
+    cur.appVersion ??= e.appVersion
+    if (e.inApp) cur.inApp = true
+    out.set(e.logId, cur)
+  }
+  return out
+}
+
+/** The quiz_start match, with the attempt's own events filling the OS and any gap. */
+export function withAttemptDevice(matched: AttemptDevice | null, own: Required<AttemptDevice> | undefined): AttemptDevice | null {
+  if (!own) return matched
+  return {
+    device: matched?.device ?? own.device,
+    appVersion: matched?.appVersion ?? own.appVersion,
+    os: own.os,
+    inApp: own.inApp,
   }
 }
 
@@ -150,8 +190,12 @@ class QuizMetricsStore {
     const answers = answersRaw.filter((a) => a.day >= from && a.day < to)
     const attempts = attemptsRaw.filter((a) => a.day >= from && a.day < to)
     const match = deviceMatcher(starts)
-    const answerDevice = (a: AnswerRow) => match(a.userId, a.quizId, a.startMs ?? a.endMs)
-    const attemptDevice = (a: AttemptRow) => match(a.userId, a.quizId, a.startMs)
+    // The app's user_quiz_log_id is a user_quiz_logs id: only course attempts can be linked by it
+    // (webinar logs are another table whose ids can collide), as in recordedSeconds
+    const own = attemptDevices(events)
+    const ownOf = (context: AnswerRow['context'], logId: number) => (context === 'course' ? own.get(logId) : undefined)
+    const answerDevice = (a: AnswerRow) => withAttemptDevice(match(a.userId, a.quizId, a.startMs ?? a.endMs), ownOf(a.context, a.logId))
+    const attemptDevice = (a: AttemptRow) => withAttemptDevice(match(a.userId, a.quizId, a.startMs), ownOf(a.context, a.logId))
     const dayOf = (ms: number) => istDayLabel(istDayOf(ms))
 
     const rows: MetricRow[] = [
@@ -306,6 +350,12 @@ class QuizMetricsStore {
       )
       .first()
     const finalThrough = await base().where('final', true).select(db.raw('DATE_FORMAT(MAX(day), "%Y-%m-%d") AS d')).first()
+    // Per-quiz rows exist from the release that added them (or as far back as a backfill reached)
+    const quizFrom = await base()
+      .where('metric', 'sq_answers')
+      .where('segment', 'like', `${QUIZ_SEGMENT}%`)
+      .select(db.raw('DATE_FORMAT(MIN(day), "%Y-%m-%d") AS d'))
+      .first()
     // By source, not by name: in LIKE an underscore matches any character (ev_% would match evidence_…)
     const firstOf = async (source: 'events' | 'bills') =>
       (
@@ -327,6 +377,7 @@ class QuizMetricsStore {
       lastComputedAt: span?.computed_at ?? null,
       eventsFrom: await firstOf('events'),
       costFrom: await firstOf('bills'),
+      quizFrom: quizFrom?.d ?? null,
     }
   }
 
@@ -356,13 +407,46 @@ class QuizMetricsStore {
    * before the deploy day and the window after it (impactWindows), compared by compareWindows.
    * Cost metrics only when `includeCost`. A change that hasn't reached learners has no windows.
    */
-  async impact({ releaseId, segment = 'all', windowDays = 28, skipDays = 3, includeCost }: { releaseId: number; segment?: string; windowDays?: number; skipDays?: number; includeCost: boolean }) {
+  async impact({
+    releaseId,
+    segment = 'all',
+    windowDays = 28,
+    skipDays = 3,
+    includeCost,
+    outages = 'exclude',
+  }: {
+    releaseId: number
+    segment?: string
+    windowDays?: number
+    skipDays?: number
+    includeCost: boolean
+    outages?: 'exclude' | 'include'
+  }) {
     const release = await quizReleases.find(releaseId)
-    if (!release.deployedAt) return { release, segment, windows: null, metrics: [], segments: [] }
+    if (!release.deployedAt) return { release, segment, windows: null, metrics: [], segments: [], outages: null, quizMix: null }
     const status = await this.status()
-    const lastDay = status.lastDay ?? istDayLabel(istDayOf(Date.now()))
-    const w = impactWindows(release.deployedAt, { windowDays, skipDays, lastDay })
+    // The after window stops at the last settled day. Today is partial, and an attempt
+    // started in the last few days can still be finished, so those days read low.
+    const settledThrough = status.finalThrough ?? istDayLabel(istDayOf(Date.now()) - SETTLE.days)
+    const w = { ...impactWindows(release.deployedAt, { windowDays, skipDays, lastDay: settledThrough }), settledThrough, dataThrough: status.lastDay }
     const to = w.after?.to ?? w.before.to
+    const sideOf = (day: string) => (day >= w.before.from && day <= w.before.to ? 'before' : w.after && day >= w.after.from && day <= w.after.to ? 'after' : null)
+
+    // Marking outages, from all learners whatever the segment: left out of both windows unless asked
+    const markingRows = (await db
+      .from(TABLE)
+      .where('definition_version', DEFINITION_VERSION)
+      .where('segment', 'all')
+      .whereIn('metric', ['sq_marking_failed_share', 'wq_marking_failed_share'])
+      .where('day', '>=', w.before.from)
+      .where('day', '<=', to)
+      .select(db.raw('DATE_FORMAT(day, "%Y-%m-%d") AS day'), 'metric', 'num', 'den')) as Record<string, unknown>[]
+    const outageList = outageDays(markingRows.map((r) => ({ day: String(r.day), metric: String(r.metric), num: n(r.num), den: n(r.den) })))
+      .filter((d) => sideOf(d.day))
+      .map((d) => ({ ...d, side: sideOf(d.day)!, unmarked: Math.round(d.sqFailed + d.wqFailed) }))
+    const excluded = new Set(outages === 'exclude' ? outageList.map((d) => d.day) : [])
+    const afterDays = w.after ? w.after.days - outageList.filter((d) => d.side === 'after' && excluded.has(d.day)).length : 0
+
     const rows = (await db
       .from(TABLE)
       .where('definition_version', DEFINITION_VERSION)
@@ -373,6 +457,7 @@ class QuizMetricsStore {
     const byMetric = new Map<string, { before: MetricRow[]; after: MetricRow[] }>()
     for (const r of rows) {
       const day = String(r.day)
+      if (excluded.has(day)) continue
       const row: MetricRow = {
         day,
         metric: String(r.metric),
@@ -382,11 +467,14 @@ class QuizMetricsStore {
         hist: r.hist === null || r.hist === undefined ? null : ((typeof r.hist === 'string' ? JSON.parse(r.hist) : r.hist) as number[]),
         basis: (r.basis as MetricRow['basis']) ?? null,
       }
-      const side = day >= w.before.from && day <= w.before.to ? 'before' : w.after && day >= w.after.from && day <= w.after.to ? 'after' : null
+      const side = sideOf(day)
       if (!side) continue
       if (!byMetric.has(row.metric)) byMetric.set(row.metric, { before: [], after: [] })
       byMetric.get(row.metric)![side].push(row)
     }
+
+    const { sameQuizzes, quizMix } = segment === 'all' && w.after ? await this.byQuiz(w as typeof w & { after: NonNullable<typeof w.after> }, excluded, afterDays, byMetric) : { sameQuizzes: new Map(), quizMix: null }
+
     const expected = new Map((release.expects ?? []).map((e) => [e.metric, e.direction]))
     const metrics = METRICS.filter((d) => includeCost || d.source !== 'bills')
       .filter((d) => byMetric.has(d.key))
@@ -402,21 +490,127 @@ class QuizMetricsStore {
           phases: d.phases,
           how: d.how,
           expected: expected.get(d.key) ?? null,
-          ...compareWindows(d, sides.before, sides.after, w.after?.days ?? 0),
+          ...compareWindows(d, sides.before, sides.after, afterDays),
+          sameQuizzes: sameQuizzes.get(d.key) ?? null,
         }
       })
-    // Segments worth offering: those with answers or app events across the two windows
+    // Segments worth offering: those with answers or app events across the two windows (quizzes are listed in quizMix)
     const segments = (await db
       .from(TABLE)
       .where('definition_version', DEFINITION_VERSION)
       .whereIn('metric', ['sq_answers', 'wq_answers', 'ev_sq_shown', 'ev_wq_shown'])
+      .whereNot('segment', 'like', `${QUIZ_SEGMENT}%`)
       .where('day', '>=', w.before.from)
       .where('day', '<=', to)
       .groupBy('segment')
       .select('segment', db.raw('SUM(num) AS n'))
       .orderByRaw('SUM(num) DESC')
       .limit(30)) as { segment: string; n: unknown }[]
-    return { release, segment, windows: w, metrics, segments: segments.map((s) => ({ segment: String(s.segment), answers: n(s.n) })) }
+    const quizId = quizOfSegment(segment)
+    const names = quizId === null ? null : await quizAnalytics.quizNames([quizId])
+    const quizName = quizId === null ? null : (names?.get(quizId) ?? null)
+    return {
+      release,
+      segment,
+      quizName,
+      windows: w,
+      outages: { excluded: outages === 'exclude', days: outageList },
+      metrics,
+      quizMix,
+      segments: segments.map((s) => ({ segment: String(s.segment), answers: n(s.n) })),
+    }
+  }
+
+  /**
+   * The per-quiz side of the before/after view (all learners): every answer and attempt rate
+   * and distribution compared on the same quizzes (compareSameQuizzes), and which quizzes the
+   * answers were on in each window. Quiz rows are summed in SQL; outage days are left out.
+   */
+  private async byQuiz(
+    w: { before: { from: string; to: string }; after: { from: string; to: string } },
+    excluded: Set<string>,
+    afterDays: number,
+    whole: Map<string, { before: MetricRow[]; after: MetricRow[] }>
+  ) {
+    const perQuiz = METRICS.filter((d) => (d.source === 'answers' || d.source === 'attempts') && d.kind !== 'cost')
+    const query = db
+      .from(TABLE)
+      .where('definition_version', DEFINITION_VERSION)
+      .whereIn(
+        'metric',
+        perQuiz.map((d) => d.key)
+      )
+      .where('segment', 'like', `${QUIZ_SEGMENT}%`)
+      .where((q) => q.whereBetween('day', [w.before.from, w.before.to]).orWhereBetween('day', [w.after.from, w.after.to]))
+    if (excluded.size) query.whereNotIn('day', [...excluded])
+    const agg = (await query
+      .groupByRaw('metric, segment, side')
+      .select('metric', 'segment', db.raw(`CASE WHEN day <= ? THEN 'before' ELSE 'after' END AS side`, [w.before.to]), db.raw('SUM(num) AS num'), db.raw('SUM(den) AS den'))) as Record<string, unknown>[]
+
+    const sides = new Map<string, { before: QuizTotals[]; after: QuizTotals[] }>()
+    for (const r of agg) {
+      const quizId = quizOfSegment(String(r.segment))
+      if (quizId === null) continue
+      const key = String(r.metric)
+      if (!sides.has(key)) sides.set(key, { before: [], after: [] })
+      sides.get(key)![r.side === 'before' ? 'before' : 'after'].push({ quizId, num: n(r.num), den: n(r.den) })
+    }
+
+    const sameQuizzes = new Map<string, ReturnType<typeof compareSameQuizzes>>()
+    for (const d of perQuiz) {
+      const s = sides.get(d.key)
+      if (!s || (d.kind !== 'rate' && d.kind !== 'distribution')) continue
+      let spread: { before: number; after: number } | undefined
+      const all = whole.get(d.key)
+      if (d.kind === 'distribution' && d.edges && all) {
+        const hb = combine(d, all.before).hist
+        const ha = combine(d, all.after).hist
+        if (hb && ha) spread = { before: histVariance(hb, d.edges), after: histVariance(ha, d.edges) }
+      }
+      sameQuizzes.set(d.key, compareSameQuizzes(d, s.before, s.after, afterDays, spread))
+    }
+
+    // Which quizzes the Speaking and Writing answers were on
+    const answers = new Map<number, { before: number; after: number }>()
+    for (const key of ['sq_answers', 'wq_answers']) {
+      for (const side of ['before', 'after'] as const) {
+        for (const t of sides.get(key)?.[side] ?? []) {
+          const cur = answers.get(t.quizId) ?? { before: 0, after: 0 }
+          cur[side] += t.num
+          answers.set(t.quizId, cur)
+        }
+      }
+    }
+    const total = { before: 0, after: 0 }
+    for (const v of answers.values()) {
+      total.before += v.before
+      total.after += v.after
+    }
+    if (!total.before && !total.after) return { sameQuizzes, quizMix: null }
+    const entries = [...answers.entries()]
+    const topAfter = [...entries].sort((x, y) => y[1].after - x[1].after).slice(0, 8)
+    const topBefore = [...entries].sort((x, y) => y[1].before - x[1].before).slice(0, 4)
+    const shown = [...new Map([...topAfter, ...topBefore]).entries()].sort((x, y) => y[1].after - x[1].after || y[1].before - x[1].before)
+    const names = await quizAnalytics.quizNames(shown.map(([id]) => id))
+    const share = (v: number, of: number) => (of > 0 ? v / of : null)
+    const newAfter = entries.filter(([, v]) => v.before < MIN_QUIZ_SAMPLE).reduce((s, [, v]) => s + v.after, 0)
+    return {
+      sameQuizzes,
+      quizMix: {
+        answers: total,
+        quizzes: { before: entries.filter(([, v]) => v.before > 0).length, after: entries.filter(([, v]) => v.after > 0).length },
+        /** After-window answers on quizzes that had fewer than MIN_QUIZ_SAMPLE answers before: not comparable. */
+        afterOnNewQuizzes: share(newAfter, total.after),
+        top: shown.map(([quizId, v]) => ({
+          quizId,
+          name: names.get(quizId) ?? null,
+          before: v.before,
+          after: v.after,
+          beforeShare: share(v.before, total.before),
+          afterShare: share(v.after, total.after),
+        })),
+      },
+    }
   }
 
   /** Segments a metric has rows for in a window (device:web, os:ios, …), most answers first. */
@@ -425,6 +619,7 @@ class QuizMetricsStore {
       .from(TABLE)
       .where('definition_version', DEFINITION_VERSION)
       .where('metric', metric)
+      .whereNot('segment', 'like', `${QUIZ_SEGMENT}%`)
       .where('day', '>=', from)
       .where('day', '<=', to)
       .groupBy('segment')

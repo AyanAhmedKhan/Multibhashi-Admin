@@ -168,10 +168,18 @@ each metric is computed and which brief phase it is evidence for, is `METRICS` i
 and no other question shown within 30 minutes, in the same attempt.
 
 Segments: `all`; `context:course|webinar|session`; `device:web|ios|android|unknown` (the activity
-session's device); `app:<version>` (from PR #44 on); for events also `os:ios|android|desktop`
-and `in_app:yes`; `error:<code>` and `stage:<stage>` on the failure counts. An answer or attempt
-gets the device of its learner's latest `quiz_start` of that quiz at most 6 h before it
-(`quiz_start` carries no attempt id); unmatched is `device:unknown`.
+session's device); `app:<version>` (from PR #44 on); `os:ios|android|desktop` and `in_app:yes`;
+`error:<code>` and `stage:<stage>` on the failure counts; and, for answers and attempts only,
+`quiz:<id>`. An answer or attempt gets the device of its learner's latest `quiz_start` of that
+quiz at most 6 h before it (`quiz_start` carries no attempt id; unmatched is `device:unknown`).
+Its `os` and `in_app` come from its own attempt's quiz events, which carry `user_quiz_log_id`
+and `metadata.os` from RN #45 on. Course attempts only: webinar logs are another table whose
+ids can collide. Those events also fill a device or app version that the `quiz_start` match
+missed. `device` reads "web" for every browser, so `os` is what tells an iPhone from a desktop.
+
+`quiz:<id>` rows are totals per quiz and day, the same metrics as `all`; nothing is stored per
+learner. They feed the same-quizzes comparison below. The Learners picker and the series
+segment list leave them out (a quiz is opened from the quiz mix table instead).
 
 Not everything should go down: answers that are given enough time (phases 2–3) are longer, so
 ₹ per Speaking answer and billed seconds per answer are expected to rise. Those metrics are
@@ -185,10 +193,50 @@ non-final rows and leaves final rows as they are, so the "before" a fix is judge
 moves. `--force` rewrites final rows too, only after fixing a definition bug; a changed definition
 is a new `DEFINITION_VERSION`, stored beside the old rows.
 
+### Before and after a change (Insights → Quizzes, `GET /api/insights/quiz-impact`)
+
+For one logged change: every stored metric over `window` days (14, 28 or 56) before its deploy
+day, against the days after it, starting `skip` days later (3 by default, while learners pick up
+the new web bundle or app). The comparison is `compareWindows`; intervals are normal
+approximations widened ×1.5 (`CLUSTER_FACTOR`), and a verdict needs 7 days after and 200 answers
+on each side. Four rules keep it honest. They were added after the first readout of the
+2026-11-16 fixes (2026-11-29) was misled by all four problems:
+
+1. **Settled days only.** The after window stops at the last final day (`finalThrough`, about 3
+   days ago). Today is partial, and an attempt started in the last few days can still be
+   finished, so those days read low on "attempts finished" and on per-day counts.
+2. **Marking outages are left out.** An outage day is one where marking failed on ≥ 15 % of
+   Speaking answers or ≥ 40 % of Writing answers, with ≥ 200 answers of that type. Normal days in
+   Oct–Nov 2026 were 5–9 % and 19–31 %; the outages (10, 11, 14, 21, 22 Oct; 1, 2, 10, 18,
+   25 Nov) were 22–76 % and 35–82 %. Outage days are found from all learners and dropped from both
+   windows for every metric and segment. They are listed with how many answers went unmarked.
+   `outages=include` keeps them in. The 28 days before the 16 Nov fixes held five outage days
+   (21, 22 Oct; 1, 2, 10 Nov) and the days after held one (25 Nov). With them in, Speaking marking
+   failures read 17.9 % → 9.7 % ("better"); without them, 7.2 % → 6.2 %.
+3. **The same quizzes before and after** (`compareSameQuizzes`, all learners only). Each quiz
+   with ≥ 20 answers (or attempts) on both sides is compared with itself. The per-quiz
+   differences are weighted by the after window's mix of quizzes (direct standardisation), so a
+   bulk assignment of different quizzes doesn't read as an effect of the change. A change in
+   *who* takes the quizzes still can. `coverage` is the share of the after window's sample on
+   the compared quizzes; the rest were on quizzes with no "before". It covers rates and
+   distribution means. For a distribution, each quiz's spread is taken from the all-learners
+   histogram of that window, because a quiz's own histogram isn't summed in SQL. The view also
+   lists which quizzes the answers were on (share before, share after), and clicking one opens
+   that quiz's own before and after (segment `quiz:<id>`).
+4. **Phone OS on answers.** See Segments: an iPhone-only fix can be read on `os:ios` answers,
+   not just on app events.
+
+Per-quiz and OS rows on answers exist from the release that added them. `quiz:daily-metrics
+--backfill` adds them to earlier days. Final rows for `all` and the other segments are kept as
+they are, and only the missing keys are inserted. So past per-quiz rows are computed from the
+answer tables as they are on the backfill day, and can differ slightly from the frozen `all`
+totals if answers were re-marked since.
+
 ### Running it
 
 - Once after deploying: `node ace quiz:seed-releases`, then `node ace quiz:daily-metrics --backfill`
-  (2026-09-01 → today, 4 days at a time; off-peak, it reads the live answer tables).
+  (2026-09-01 → today, 4 days at a time; off-peak, it reads the live answer tables). Run the
+  backfill again once after the release that added the per-quiz and OS rows.
 - Daily at 03:45 IST, after the provider sync: `node ace quiz:daily-metrics` (the last 7 days).
 - `GET /api/insights/quiz-metrics` (status + catalog) and `/api/insights/quiz-metrics/series`
   (one metric's rows for a segment and window); cost metrics need `analytics.cost.read`.
@@ -201,3 +249,12 @@ is a new `DEFINITION_VERSION`, stored beside the old rows.
   from RN #45.
 - The 2026-11-16 web fixes (MUL-89–107) shipped before the app events, so their before/after
   rests on the answer tables only.
+- "Speech-to-text heard nothing" (`ev_stt_no_speech_share`) read 0 % until the app fix on RN
+  branch `fix/quiz-stt-no-speech`. The server answers a recording with no speech with HTTP 400
+  ("No speech detected in audio"), so the app reported it as `quiz_stt_result` failed plus a
+  `quiz_submit_failed`. Until that fix reaches learners, the heard-nothing cases are inside
+  "speech-to-text failed" (11 % on 24–28 Nov) and "submit failures". Log the fix as a telemetry
+  change: both rates step down when it ships, and "heard nothing" steps up.
+- Per-quiz rows multiply the answer and attempt rows by the number of quizzes answered that day.
+  The nightly job's time is dominated by reading the app events (about 200k a day by late Nov
+  2026), not by these writes.

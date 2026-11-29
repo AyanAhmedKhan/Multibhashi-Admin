@@ -7,9 +7,13 @@ import {
   attemptMetrics,
   bucketOf,
   combine,
+  compareSameQuizzes,
   compareWindows,
   CLUSTER_FACTOR,
   impactWindows,
+  MIN_QUIZ_SAMPLE,
+  outageDays,
+  quizOfSegment,
   costMetrics,
   eventMetrics,
   histQuantile,
@@ -21,7 +25,7 @@ import {
   type MetricEvent,
   type MetricRow,
 } from '#services/analytics/quiz_metrics'
-import { deviceMatcher, speechSeconds } from '#services/analytics/quiz_metrics_store'
+import { attemptDevices, deviceMatcher, speechSeconds, withAttemptDevice } from '#services/analytics/quiz_metrics_store'
 import { DIRECTIONS, RELEASE_KINDS, RELEASE_SURFACES, SEED_RELEASES } from '#services/analytics/quiz_releases'
 
 const answer = (over: Partial<AnswerRow>): AnswerRow => ({
@@ -138,6 +142,24 @@ test.group('Quiz metrics: answers', () => {
     assert.deepEqual(words.hist, [1, 1, 0, 0, 0, 1, 0, 0, 0])
     const tt = one(answerMetrics([answer({ timeTaken: 0 }), answer({ timeTaken: 33 })], () => null, '2026-11-10', '2026-11-11'), 'sq_time_taken')
     assert.equal(tt.den, 1, 'a zero time_taken is not a time')
+  })
+
+  test('answers are also counted per quiz and by the phone OS their attempt reported', ({ assert }) => {
+    const device = (a: AnswerRow) => (a.logId === 10 ? { device: 'web', appVersion: null, os: 'ios', inApp: true } : null)
+    const rows = answerMetrics(
+      [answer({ quizId: 7 }), answer({ quizId: 7, words: 0 }), answer({ quizId: 9, logId: 11 }), answer({ quizId: 9, logId: 11, type: 'WQ', words: 4 })],
+      device,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.equal(one(rows, 'sq_answers', 'quiz:7').num, 2)
+    assert.deepInclude(one(rows, 'sq_no_speech_share', 'quiz:7'), { num: 1, den: 2 })
+    assert.equal(one(rows, 'sq_answers', 'quiz:9').num, 1)
+    assert.deepInclude(one(rows, 'wq_under_10_words_share', 'quiz:9'), { num: 1, den: 1 })
+    assert.equal(one(rows, 'sq_answers', 'os:ios').num, 2)
+    assert.equal(one(rows, 'sq_answers', 'in_app:yes').num, 2)
+    assert.lengthOf(pick(rows, 'wq_answers', 'os:ios'), 0, 'no OS when the attempt sent no events')
+    assert.equal(one(rows, 'sq_answers').num, 3, 'the all-learners rows are unchanged')
   })
 
   test('evidence retries are a share of evidence-marked answers only', ({ assert }) => {
@@ -378,6 +400,17 @@ test.group('Quiz metrics: linking and units', () => {
     assert.isNull(match(1, 7, null))
   })
 
+  test("an attempt's own quiz events give its phone OS, and fill a device the quiz_start match missed", ({ assert }) => {
+    const ev = (logId: number | null, os: string | null, inApp = false, device: string | null = 'web', appVersion: string | null = 'v3') => ({ logId, os, inApp, device, appVersion })
+    const own = attemptDevices([ev(10, 'android'), ev(10, null, true), ev(11, 'ios', false, null, null), ev(null, 'desktop')])
+    assert.deepEqual(own.get(10), { device: 'web', appVersion: 'v3', os: 'android', inApp: true }, 'the first OS seen; any in-app event marks the attempt')
+    assert.equal(own.size, 2, 'events without an attempt id link nothing')
+    assert.deepEqual(withAttemptDevice({ device: 'web', appVersion: 'v1' }, own.get(10)), { device: 'web', appVersion: 'v1', os: 'android', inApp: true }, 'quiz_start keeps its device and version')
+    assert.deepEqual(withAttemptDevice(null, own.get(10)), { device: 'web', appVersion: 'v3', os: 'android', inApp: true })
+    assert.deepEqual(withAttemptDevice({ device: 'web', appVersion: null }, undefined), { device: 'web', appVersion: null })
+    assert.isNull(withAttemptDevice(null, undefined))
+  })
+
   test('speech usage converts to seconds; anything that is not time is ignored', ({ assert }) => {
     assert.equal(speechSeconds('seconds', 90), 90)
     assert.equal(speechSeconds('Minutes', 2), 120)
@@ -472,6 +505,86 @@ test.group('Quiz metrics: before vs after', () => {
     const r = compareWindows(cost, days('2026-10-19', 28, (i) => ({ num: 1300 + (i % 2) * 20, den: 2000 })), days('2026-11-19', 14, (i) => ({ num: 1600 + (i % 2) * 20, den: 2000 })), 14)
     assert.closeTo(r.before.value!, (14 * 1300 + 14 * 1320) / 56000, 1e-9)
     assert.equal(r.verdict, 'changed', 'a longer answer costs more: "context" metrics report a change, not good or bad')
+  })
+
+  test('marking outages: a day far above the usual failure rate, with enough answers to tell', ({ assert }) => {
+    const r = (day: string, metric: string, num: number, den: number) => ({ day, metric, num, den })
+    const list = outageDays([
+      r('2026-11-24', 'sq_marking_failed_share', 120, 1766), // 7 %: a normal day
+      r('2026-11-24', 'wq_marking_failed_share', 353, 1460), // 24 %
+      r('2026-11-25', 'sq_marking_failed_share', 1531, 3177), // 48 %
+      r('2026-11-25', 'wq_marking_failed_share', 1314, 2513),
+      r('2026-11-26', 'sq_marking_failed_share', 240, 4075), // Speaking normal, Writing down
+      r('2026-11-26', 'wq_marking_failed_share', 1300, 3054), // 43 %
+      r('2026-09-08', 'sq_marking_failed_share', 2, 10), // 20 % of 10 answers: too few to call
+      r('2026-11-25', 'sq_answers', 3177, 0), // other metrics are ignored
+    ])
+    assert.deepEqual(
+      list.map((d) => d.day),
+      ['2026-11-25', '2026-11-26']
+    )
+    assert.deepInclude(list[0], { sqAnswers: 3177, sqFailed: 1531, wqAnswers: 2513, wqFailed: 1314 })
+  })
+
+  test('same quizzes: a change in which quizzes were given is not read as an effect', ({ assert }) => {
+    const def = METRIC_BY_KEY.get('wq_under_10_words_share')!
+    // Quiz 1 has short answers (60 % under 10 words), quiz 2 long ones (20 %). Neither changes;
+    // the after window is mostly quiz 1 (a bulk assignment).
+    const before = [
+      { quizId: 1, num: 600, den: 1000 },
+      { quizId: 2, num: 800, den: 4000 },
+    ]
+    const after = [
+      { quizId: 1, num: 2400, den: 4000 },
+      { quizId: 2, num: 200, den: 1000 },
+    ]
+    const whole = compareWindows(def, [{ day: '2026-11-01', num: 1400, den: 5000, hist: null, basis: null }], [{ day: '2026-11-20', num: 2600, den: 5000, hist: null, basis: null }], 10)
+    assert.equal(whole.verdict, 'worse', 'the whole window reads 28 % → 52 %')
+    const same = compareSameQuizzes(def, before, after, 10)!
+    assert.closeTo(same.change!, 0, 1e-12)
+    assert.closeTo(same.before!, 0.52, 1e-12, 'standardised to the after mix')
+    assert.equal(same.verdict, 'no_clear_change')
+    assert.equal(same.quizzes, 2)
+    assert.equal(same.coverage, 1)
+  })
+
+  test('same quizzes: a real move on every quiz is found; unmatched quizzes are left out and reported', ({ assert }) => {
+    const def = METRIC_BY_KEY.get('sq_no_speech_share')!
+    const before = [
+      { quizId: 1, num: 100, den: 1000 },
+      { quizId: 2, num: 50, den: 1000 },
+      { quizId: 3, num: 5, den: MIN_QUIZ_SAMPLE - 1 }, // too few before
+    ]
+    const after = [
+      { quizId: 1, num: 50, den: 1000 },
+      { quizId: 2, num: 25, den: 1000 },
+      { quizId: 3, num: 10, den: 500 },
+      { quizId: 4, num: 90, den: 500 }, // new quiz
+    ]
+    const r = compareSameQuizzes(def, before, after, 10)!
+    assert.closeTo(r.change!, -0.0375, 1e-12)
+    assert.equal(r.verdict, 'better')
+    assert.equal(r.quizzes, 2)
+    assert.closeTo(r.coverage!, 2000 / 3000, 1e-12)
+    assert.deepEqual(r.sample, { before: 2000, after: 2000 })
+    assert.equal(compareSameQuizzes(def, before, after, 3)!.verdict, 'too_early')
+    assert.equal(compareSameQuizzes(def, [], after, 10)!.verdict, 'too_few')
+    assert.isNull(compareSameQuizzes(METRIC_BY_KEY.get('sq_answers')!, before, after, 10), 'counts have no same-quiz comparison')
+  })
+
+  test('same quizzes: distribution means need the spread for an interval', ({ assert }) => {
+    const def = METRIC_BY_KEY.get('wq_words')!
+    const before = [{ quizId: 1, num: 25_000, den: 1000 }]
+    const after = [{ quizId: 1, num: 12_000, den: 1000 }]
+    const withSpread = compareSameQuizzes(def, before, after, 10, { before: 400, after: 200 })!
+    assert.closeTo(withSpread.change!, -13, 1e-9)
+    assert.equal(withSpread.verdict, 'changed', 'words per answer is "context": changed, not better or worse')
+    const without = compareSameQuizzes(def, before, after, 10)!
+    assert.isNull(without.interval)
+    assert.equal(without.verdict, 'too_few')
+    assert.equal(quizOfSegment('quiz:123'), 123)
+    assert.isNull(quizOfSegment('quiz:abc'))
+    assert.isNull(quizOfSegment('os:ios'))
   })
 
   test('distributions compare means and also report medians', ({ assert }) => {

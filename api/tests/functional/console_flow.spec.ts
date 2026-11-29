@@ -824,14 +824,75 @@ test.group('Console end to end', (group) => {
         const after = new Date(Date.UTC(2000, 0, 15 + i)).toISOString().slice(0, 10)
         impactRows.push({ day: after, metric: 'sq_no_speech_share', segment: 'all', definition_version: 1, num: 20, den: 1000, final: true, computed_at: new Date() })
       }
+      // Marking: 7 % failing every day, except one outage day before (40 %) and one after (60 %)
+      const OUTAGE_BEFORE = '2000-01-05'
+      const OUTAGE_AFTER = '2000-01-20'
+      for (let i = -28; i < 17; i++) {
+        if (i >= 0 && i < 3) continue
+        const day = new Date(Date.UTC(2000, 0, 15 + i)).toISOString().slice(0, 10)
+        const failed = day === OUTAGE_BEFORE ? 400 : day === OUTAGE_AFTER ? 600 : 70
+        impactRows.push({ day, metric: 'sq_marking_failed_share', segment: 'all', definition_version: 1, num: failed, den: 1000, final: true, computed_at: new Date() })
+      }
+      // Per quiz: quiz 990001's own no-speech share halves; quiz 990002 only exists after
+      for (let i = 1; i <= 28; i++) {
+        const day = new Date(Date.UTC(2000, 0, 15 - i)).toISOString().slice(0, 10)
+        impactRows.push({ day, metric: 'sq_no_speech_share', segment: 'quiz:990001', definition_version: 1, num: 60, den: 1000, final: true, computed_at: new Date() })
+        impactRows.push({ day, metric: 'sq_answers', segment: 'quiz:990001', definition_version: 1, num: 1000, den: 0, final: true, computed_at: new Date() })
+      }
+      for (let i = 3; i < 17; i++) {
+        const day = new Date(Date.UTC(2000, 0, 15 + i)).toISOString().slice(0, 10)
+        impactRows.push({ day, metric: 'sq_no_speech_share', segment: 'quiz:990001', definition_version: 1, num: 30, den: 1000, final: true, computed_at: new Date() })
+        impactRows.push({ day, metric: 'sq_answers', segment: 'quiz:990001', definition_version: 1, num: 1000, den: 0, final: true, computed_at: new Date() })
+        impactRows.push({ day, metric: 'sq_answers', segment: 'quiz:990002', definition_version: 1, num: 3000, den: 0, final: true, computed_at: new Date() })
+        impactRows.push({ day, metric: 'sq_no_speech_share', segment: 'quiz:990002', definition_version: 1, num: 30, den: 3000, final: true, computed_at: new Date() })
+      }
       await db.table('console_quiz_daily_metrics').multiInsert(impactRows)
       const impact = await as(client, ops, 'get', `/api/insights/quiz-impact?release=${liveChange.body().release.id}&window=28`)
       impact.assertStatus(200)
       assert.deepEqual(impact.body().windows.before, { from: '1999-12-18', to: '2000-01-14', days: 28 })
+      assert.isTrue(impact.body().windows.after.to <= impact.body().windows.settledThrough, 'the after window stops at the last settled day')
       const noSpeech = impact.body().metrics.find((m: { key: string }) => m.key === 'sq_no_speech_share')
       assert.equal(noSpeech.expected, 'down')
       assert.equal(noSpeech.verdict, 'better')
       assert.isFalse(impact.body().metrics.some((m: { source: string }) => m.source === 'bills'), 'no cost rows without the cost permission')
+
+      // Outage days are listed and left out of both windows by default
+      assert.isTrue(impact.body().outages.excluded)
+      assert.deepEqual(
+        impact.body().outages.days.map((d: { day: string; side: string; unmarked: number }) => [d.day, d.side, d.unmarked]),
+        [
+          [OUTAGE_BEFORE, 'before', 400],
+          [OUTAGE_AFTER, 'after', 600],
+        ]
+      )
+      const marking = impact.body().metrics.find((m: { key: string }) => m.key === 'sq_marking_failed_share')
+      assert.closeTo(marking.before.value, 0.07, 1e-9)
+      assert.equal(marking.before.days, 27)
+      assert.equal(marking.after.days, 13)
+      assert.equal(marking.verdict, 'no_clear_change')
+      const withOutages = await as(client, ops, 'get', `/api/insights/quiz-impact?release=${liveChange.body().release.id}&outages=include`)
+      withOutages.assertStatus(200)
+      assert.isFalse(withOutages.body().outages.excluded)
+      const markingAll = withOutages.body().metrics.find((m: { key: string }) => m.key === 'sq_marking_failed_share')
+      assert.closeTo(markingAll.after.value, (13 * 70 + 600) / 14000, 1e-9, 'kept in when asked')
+      ;(await as(client, ops, 'get', `/api/insights/quiz-impact?release=${liveChange.body().release.id}&outages=sometimes`)).assertStatus(422)
+
+      // The same quizzes before and after; which quizzes the answers were on
+      assert.closeTo(noSpeech.sameQuizzes.change, -0.03, 1e-9)
+      assert.equal(noSpeech.sameQuizzes.quizzes, 1)
+      assert.closeTo(noSpeech.sameQuizzes.coverage, 13_000 / 52_000, 1e-9, 'quiz 990002 had no answers before (outage day left out)')
+      assert.equal(noSpeech.sameQuizzes.verdict, 'better')
+      const mix = impact.body().quizMix
+      assert.equal(mix.top[0].quizId, 990002)
+      assert.equal(mix.top[0].before, 0)
+      assert.deepEqual(mix.answers, { before: 27_000, after: 52_000 })
+      assert.closeTo(mix.afterOnNewQuizzes, 0.75, 1e-9)
+      assert.isFalse(impact.body().segments.some((s: { segment: string }) => s.segment.startsWith('quiz:')), 'quizzes are not offered as learner groups')
+      const oneQuiz = await as(client, ops, 'get', `/api/insights/quiz-impact?release=${liveChange.body().release.id}&segment=quiz:990001`)
+      oneQuiz.assertStatus(200)
+      assert.isNull(oneQuiz.body().quizMix, 'no per-quiz view inside one quiz')
+      assert.equal(oneQuiz.body().metrics.find((m: { key: string }) => m.key === 'sq_no_speech_share').verdict, 'better')
+
       const ownerImpact = await as(client, owner, 'get', `/api/insights/quiz-impact?release=${liveChange.body().release.id}`)
       assert.isTrue(ownerImpact.body().metrics.some((m: { key: string }) => m.key === 'cost_speech_per_sq_inr'))
       ;(await as(client, owner, 'get', '/api/insights/quiz-impact?release=999999999')).assertStatus(404)

@@ -210,12 +210,25 @@ export const seg = (name: string, value: string | null | undefined) =>
 export interface AttemptDevice {
   device: string | null
   appVersion: string | null
+  /** metadata.os of the attempt's own quiz events: ios | android | desktop (from the telemetry release on). */
+  os?: string | null
+  /** The attempt's quiz events came from an app's built-in browser (WhatsApp, Instagram…). */
+  inApp?: boolean
 }
 
-/** Segments of an answer or attempt: all, its delivery context, the device and app version when known. */
-export function deliverySegments(context: Context, device: AttemptDevice | null | undefined) {
+/** Answers and attempts are also stored per quiz under this prefix: totals per quiz, nothing per learner. */
+export const QUIZ_SEGMENT = 'quiz:'
+
+/**
+ * Segments of an answer or attempt: all, its delivery context, the device and app version when
+ * known, the phone OS its own quiz events reported, and its quiz.
+ */
+export function deliverySegments(context: Context, device: AttemptDevice | null | undefined, quizId?: number | null) {
   const out = ['all', seg('context', context), seg('device', device?.device ?? null)]
   if (device?.appVersion) out.push(seg('app', device.appVersion))
+  if (device?.os) out.push(seg('os', device.os))
+  if (device?.inApp) out.push('in_app:yes')
+  if (quizId !== null && quizId !== undefined && Number.isFinite(quizId)) out.push(`${QUIZ_SEGMENT}${quizId}`)
   return out
 }
 
@@ -223,7 +236,7 @@ export function answerMetrics(answers: AnswerRow[], deviceOf: (a: AnswerRow) => 
   const acc = new Acc()
   for (const a of answers) {
     if (a.day < from || a.day >= to) continue
-    const s = deliverySegments(a.context, deviceOf(a))
+    const s = deliverySegments(a.context, deviceOf(a), a.quizId)
     const d = a.day
     if (a.type === 'SQ') {
       acc.count(d, 'sq_answers', s)
@@ -278,7 +291,7 @@ export function attemptMetrics(attempts: AttemptRow[], deviceOf: (a: AttemptRow)
   const acc = new Acc()
   for (const a of attempts) {
     if (a.day < from || a.day >= to || a.answered < 1) continue
-    const s = deliverySegments(a.context, deviceOf(a))
+    const s = deliverySegments(a.context, deviceOf(a), a.quizId)
     acc.count(a.day, 'attempts_started', s)
     acc.rate(a.day, 'attempt_finished_share', s, a.finished)
     if (a.speakingWriting > 0) acc.rate(a.day, 'sw_attempt_finished_share', s, a.finished)
@@ -599,11 +612,148 @@ export function compareWindows(def: MetricDef, before: DayRow[], after: DayRow[]
   if (se !== null) out.interval = [out.change - 1.96 * se, out.change + 1.96 * se]
 
   const sampleTooSmall = def.kind === 'rate' || def.kind === 'distribution' ? Math.min(b.den, a.den) < MIN_SAMPLE : false
-  if (afterDays < MIN_AFTER_DAYS) out.verdict = 'too_early'
-  else if (sampleTooSmall || !out.interval) out.verdict = 'too_few'
-  else if (out.interval[0] > 0 || out.interval[1] < 0) {
-    const up = out.change > 0
-    out.verdict = def.better === 'up' ? (up ? 'better' : 'worse') : def.better === 'down' ? (up ? 'worse' : 'better') : 'changed'
-  } else out.verdict = 'no_clear_change'
+  out.verdict = decide(def, out.change, out.interval, afterDays, sampleTooSmall)
+  return out
+}
+
+/** The verdict rule shared by the whole-window and the same-quizzes comparisons. */
+function decide(def: MetricDef, change: number, interval: [number, number] | null, afterDays: number, sampleTooSmall: boolean): Verdict {
+  if (afterDays < MIN_AFTER_DAYS) return 'too_early'
+  if (sampleTooSmall || !interval) return 'too_few'
+  if (interval[0] > 0 || interval[1] < 0) {
+    const up = change > 0
+    return def.better === 'up' ? (up ? 'better' : 'worse') : def.better === 'down' ? (up ? 'worse' : 'better') : 'changed'
+  }
+  return 'no_clear_change'
+}
+
+// ---- marking outages
+
+/**
+ * A marking outage: a day when marking failed on far more answers than usual (the provider or
+ * the server was down). Normal days in Oct–Nov 2026: Speaking 5–9 %, Writing 19–31 %; the
+ * outages (10, 11, 14, 21, 22 Oct; 1, 2, 10, 18, 25 Nov) 22–76 % / 35–82 %. One outage day in
+ * a window moves its failure rates (and its marking spend) by several points, so the
+ * before/after view leaves outage days out unless asked, and lists them.
+ */
+export const OUTAGE = { sqFailedShare: 0.15, wqFailedShare: 0.4, minAnswers: 200 }
+
+export interface OutageDay {
+  day: string
+  sqAnswers: number
+  sqFailed: number
+  wqAnswers: number
+  wqFailed: number
+}
+
+/** Outage days among all-learners rows of sq_ and wq_marking_failed_share (other rows are ignored). */
+export function outageDays(rows: Pick<MetricRow, 'day' | 'metric' | 'num' | 'den'>[]): OutageDay[] {
+  const byDay = new Map<string, OutageDay>()
+  for (const r of rows) {
+    const sq = r.metric === 'sq_marking_failed_share'
+    if (!sq && r.metric !== 'wq_marking_failed_share') continue
+    const d = byDay.get(r.day) ?? { day: r.day, sqAnswers: 0, sqFailed: 0, wqAnswers: 0, wqFailed: 0 }
+    if (sq) {
+      d.sqAnswers += r.den
+      d.sqFailed += r.num
+    } else {
+      d.wqAnswers += r.den
+      d.wqFailed += r.num
+    }
+    byDay.set(r.day, d)
+  }
+  const hit = (failed: number, answers: number, share: number) => answers >= OUTAGE.minAnswers && failed / answers >= share
+  return [...byDay.values()]
+    .filter((d) => hit(d.sqFailed, d.sqAnswers, OUTAGE.sqFailedShare) || hit(d.wqFailed, d.wqAnswers, OUTAGE.wqFailedShare))
+    .sort((a, b) => a.day.localeCompare(b.day))
+}
+
+// ---- the same quizzes before and after
+
+/** One quiz's totals over a window (SUM of its quiz:<id> rows). */
+export interface QuizTotals {
+  quizId: number
+  num: number
+  den: number
+}
+
+/** A quiz with fewer answers (or attempts) than this on either side is left out of the same-quizzes comparison. */
+export const MIN_QUIZ_SAMPLE = 20
+
+/** The quiz id in a quiz segment label, or null. */
+export function quizOfSegment(segment: string) {
+  if (!segment.startsWith(QUIZ_SEGMENT)) return null
+  const id = Number(segment.slice(QUIZ_SEGMENT.length))
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+/**
+ * Before vs after on the same quizzes. Each quiz with enough answers on both sides is compared
+ * with itself, and the per-quiz differences are averaged with the after window's mix of quizzes
+ * (direct standardisation). A change in which quizzes learners were given (a bulk assignment,
+ * a new module) then no longer reads as an effect of the change; a change in who answers them
+ * still can. Rates and distribution means only. `spread` is a distribution's variance on each
+ * side, from the all-learners histogram (a quiz's own histogram isn't summed in SQL).
+ * `coverage` is the share of the after window's sample on the compared quizzes.
+ */
+export function compareSameQuizzes(
+  def: MetricDef,
+  before: QuizTotals[],
+  after: QuizTotals[],
+  afterDays: number,
+  spread?: { before: number; after: number }
+) {
+  if (def.kind !== 'rate' && def.kind !== 'distribution') return null
+  const totals = (list: QuizTotals[]) => {
+    const byQuiz = new Map<number, { num: number; den: number }>()
+    for (const t of list) {
+      const cur = byQuiz.get(t.quizId) ?? { num: 0, den: 0 }
+      cur.num += t.num
+      cur.den += t.den
+      byQuiz.set(t.quizId, cur)
+    }
+    return byQuiz
+  }
+  const b = totals(before)
+  const a = totals(after)
+  const afterSample = [...a.values()].reduce((s, x) => s + x.den, 0)
+  const matched = [...a.entries()].filter(([q, x]) => x.den >= MIN_QUIZ_SAMPLE && (b.get(q)?.den ?? 0) >= MIN_QUIZ_SAMPLE)
+  const weightTotal = matched.reduce((s, [, x]) => s + x.den, 0)
+  const out = {
+    before: null as number | null,
+    after: null as number | null,
+    change: null as number | null,
+    interval: null as [number, number] | null,
+    verdict: 'too_few' as Verdict,
+    quizzes: matched.length,
+    sample: { before: matched.reduce((s, [q]) => s + b.get(q)!.den, 0), after: weightTotal },
+    coverage: afterSample > 0 ? weightTotal / afterSample : null,
+  }
+  if (!matched.length) {
+    out.verdict = afterDays < MIN_AFTER_DAYS ? 'too_early' : 'too_few'
+    return out
+  }
+  let vb = 0
+  let va = 0
+  let v = 0
+  for (const [q, x] of matched) {
+    const y = b.get(q)!
+    const w = x.den / weightTotal
+    const pb = y.num / y.den
+    const pa = x.num / x.den
+    vb += w * pb
+    va += w * pa
+    const sb = def.kind === 'rate' ? pb * (1 - pb) : (spread?.before ?? Number.NaN)
+    const sa = def.kind === 'rate' ? pa * (1 - pa) : (spread?.after ?? Number.NaN)
+    v += w * w * (sb / y.den + sa / x.den)
+  }
+  out.before = vb
+  out.after = va
+  out.change = va - vb
+  if (Number.isFinite(v)) {
+    const se = Math.sqrt(v) * CLUSTER_FACTOR
+    out.interval = [out.change - 1.96 * se, out.change + 1.96 * se]
+  }
+  out.verdict = decide(def, out.change, out.interval, afterDays, Math.min(out.sample.before, out.sample.after) < MIN_SAMPLE)
   return out
 }
