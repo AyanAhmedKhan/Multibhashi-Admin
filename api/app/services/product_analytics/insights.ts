@@ -97,7 +97,7 @@ export class ProductInsights {
       const rows = await run(Q.freshnessSql(r))
       return {
         sources: rows.map((row) => {
-          const at = str(row.at)
+          const at = str(row.last_at)
           const hours = at ? Math.round(((now - Date.parse(at)) / 3_600_000) * 10) / 10 : null
           return { source: String(row.source), at, hours, stale: hours === null || hours > STALE_HOURS }
         }),
@@ -389,7 +389,7 @@ export class ProductInsights {
         vitals: vitals.map((v) => ({ name: String(v.name), events: num(v.events), p75: round(v.p75, v.name === 'CLS' ? 3 : 0), poorShare: round(num(v.poor_share) * 100, 1) })),
         slowScreens: slowScreens.map((s) => ({ screen: String(s.screen), appVersion: String(s.app_version), events: num(s.events), p75: round(s.p75), poorShare: round(num(s.poor_share) * 100, 1) })),
         freshness: freshness.map((row) => {
-          const at = str(row.at)
+          const at = str(row.last_at)
           const hours = at ? Math.round(((now - Date.parse(at)) / 3_600_000) * 10) / 10 : null
           return { source: String(row.source), at, hours, stale: hours === null || hours > STALE_HOURS }
         }),

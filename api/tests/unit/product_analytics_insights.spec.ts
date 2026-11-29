@@ -191,9 +191,9 @@ test.group('Product insights: pages (MUL-152)', () => {
       [
         "SELECT 'events_raw' AS source",
         [
-          { source: 'events_raw', at: { value: new Date(now - 3_600_000).toISOString() } },
-          { source: 'm_sessions', at: { value: new Date(now - 30 * 3_600_000).toISOString() } },
-          { source: 'identities', at: null },
+          { source: 'events_raw', last_at: { value: new Date(now - 3_600_000).toISOString() } },
+          { source: 'm_sessions', last_at: { value: new Date(now - 30 * 3_600_000).toISOString() } },
+          { source: 'identities', last_at: null },
         ],
       ],
       ["kind = 'web_vital'", [{ name: 'LCP', events: 40, p75: 2512.4, poor_share: 0.125 }]],
