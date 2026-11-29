@@ -40,7 +40,7 @@ const PREV_TO = 'CAST(@prev_to AS DATE)'
 export function freshnessSql(r: Refs) {
   const recent = (column: string) => `${column} >= DATE_SUB(CURRENT_DATE('Asia/Kolkata'), INTERVAL 3 DAY)`
   return [
-    `SELECT 'events_raw' AS source, MAX(received_at) AS at FROM ${r.t('events_raw')} WHERE ${recent('event_date')}`,
+    `SELECT 'events_raw' AS source, MAX(received_at) AS last_at FROM ${r.t('events_raw')} WHERE ${recent('event_date')}`,
     `SELECT 'fact_users', MAX(exported_at) FROM ${r.t('fact_users')}`,
     `SELECT 'identities', MAX(exported_at) FROM ${r.t('identities')}`,
     `SELECT 'm_sessions', MAX(modelled_at) FROM ${r.t('m_sessions')} WHERE ${recent('session_date')}`,
