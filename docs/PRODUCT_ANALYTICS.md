@@ -40,6 +40,7 @@ both event tables. The retention then holds even if the collector created a tabl
 node ace analytics:bq-setup              # prints the plan and the SQL; changes nothing
 node ace analytics:bq-setup --plan-only  # the plan only
 node ace analytics:bq-setup --apply      # creates or updates the objects
+node ace analytics:check-sql             # dry-runs every statement the console sends (free; runs nothing)
 ```
 
 **Settings.** These are in `.env.example` and `deploy/.env.production.example`. All are
@@ -59,6 +60,7 @@ optional; without them the product tabs say "Product analytics isn't connected y
 
    *BigQuery Data Editor* is granted on the dataset, which exists only after the first `--apply`. For that first run, grant the console account *BigQuery Data Editor* on the project temporarily (it needs `bigquery.datasets.create`), or have an owner create the dataset first.
 3. Run `analytics:bq-setup --apply` once, then after any deploy that changes `api/analytics/bigquery/`.
+   Then run `analytics:check-sql`, and again after any deploy that changes product analytics SQL. It dry-runs every statement the console sends: the Insights tabs, the digest, the models, deletions and parity. BigQuery checks each one against the real tables without running it, so the check is free. It exits non-zero and names the statement if BigQuery would refuse one. The unit tests use a fake BigQuery and can't catch that.
 4. Add a budget alert on the project, scoped to BigQuery (MUL-148).
 
 ## 2. Business facts (MUL-149)

@@ -89,8 +89,7 @@ export function isNotFound(error: unknown) {
   return e?.code === 404 || /not found: (table|dataset)/i.test(String(e?.message ?? ''))
 }
 
-/** The real client, loaded only when product analytics is configured. */
-export async function bigQueryWarehouse(config: WarehouseConfig): Promise<Warehouse> {
+async function openClient(config: WarehouseConfig) {
   if (!config.connected || !config.project || !config.credentials) throw new Error('Product analytics BigQuery is not configured')
   const { BigQuery } = await import('@google-cloud/bigquery')
   const bq = new BigQuery({
@@ -104,6 +103,56 @@ export async function bigQueryWarehouse(config: WarehouseConfig): Promise<Wareho
     if (types && Object.keys(types).length) options.types = types
     return options as never
   }
+  return { bq, optionsOf }
+}
+
+export interface DryRunRecord {
+  sql: string
+  /** BigQuery's message when it rejected the statement; null when it would run. */
+  error: string | null
+  /** What BigQuery says the statement would scan, when it says. */
+  bytes: number | null
+}
+
+/**
+ * A warehouse that only dry-runs (analytics:check-sql). BigQuery parses and plans every
+ * statement against the real tables, so it reports syntax errors, unknown columns and
+ * parameter type errors, but it runs nothing and bills nothing. Every statement is recorded
+ * with its outcome. Queries answer no rows, DML reports 0 rows, and loads are skipped.
+ */
+export async function dryRunWarehouse(config: WarehouseConfig): Promise<Warehouse & { records: DryRunRecord[] }> {
+  const { bq, optionsOf } = await openClient(config)
+  const records: DryRunRecord[] = []
+  const dryRun = async (sql: string, params?: QueryParams, types?: QueryTypes) => {
+    try {
+      const [job] = await bq.createQueryJob({ ...(optionsOf(sql, params, types) as object), dryRun: true } as never)
+      const bytes = (job.metadata as { statistics?: { totalBytesProcessed?: string } })?.statistics?.totalBytesProcessed
+      records.push({ sql, error: null, bytes: bytes === undefined ? null : Number(bytes) })
+    } catch (error) {
+      records.push({ sql, error: bqMessage(error), bytes: null })
+    }
+  }
+  return {
+    records,
+    async query(sql, params, types) {
+      await dryRun(sql, params, types)
+      return []
+    },
+    async execute(sql, params, types) {
+      await dryRun(sql, params, types)
+      return { affectedRows: 0 }
+    },
+    async load() {},
+    async datasetExists() {
+      const [exists] = await bq.dataset(config.dataset).exists()
+      return exists
+    },
+  }
+}
+
+/** The real client, loaded only when product analytics is configured. */
+export async function bigQueryWarehouse(config: WarehouseConfig): Promise<Warehouse> {
+  const { bq, optionsOf } = await openClient(config)
   return {
     async query(sql, params, types) {
       const [rows] = await bq.query(optionsOf(sql, params, types))
