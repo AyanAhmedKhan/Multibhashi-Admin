@@ -33,15 +33,16 @@ and `metadata` holding ONLY the fields below plus `quiz_id`, `question_id`,
 | `quiz_question_shown` | — | — | A question appears |
 | `quiz_record_started` | — | — | Microphone open and recording |
 | `quiz_record_failed` | — | `error`: `NotAllowedError`, `NotFoundError`, `NotReadableError`, `SecurityError`, `unsupported`, `other` | Recording could not start |
-| `quiz_record_stopped` | recorded seconds (rounded) | `seconds` (2 dp), `reason`: `user`, `cap`, `timeout`, `blur`, `unmount` | Recording ended |
+| `quiz_record_stopped` | recorded seconds (rounded) | `seconds` (2 dp), `reason`: `user`, `cap`, `timeout`, `blur`, `unmount`; from step A `voiced_ms` (speech heard) and `trimmed_ms` (silence cut off before upload) | Recording ended (from step A: when the voice check finishes) |
 | `quiz_record_deleted` | recorded seconds | `seconds` | Learner deleted a recording |
-| `quiz_answer_submitted` | — | `timed_out`, `seconds` (SQ), `words`, `chars` (WQ) | Submit, or timeout auto-submit |
+| `quiz_answer_submitted` | — | `timed_out`, `seconds` (SQ), `words`, `chars` (WQ); from step A `text_status` (WQ: the shared text check's verdict, e.g. `ok`, `short`, `padded`) | Submit, or timeout auto-submit |
 | `quiz_stt_result` | — | `ms`, `outcome`: `ok`, `no_speech`, `failed`, `http_status` | Speech-to-text answered |
 | `quiz_eval_result` | — | `ms`, `outcome`: `ok`, `failed`, `http_status` | Marking answered |
 | `quiz_submit_failed` | — | `stage`: `convert`, `stt`, `eval`; `error` (≤ 60 chars, no learner text) | Submission could not complete |
 | `quiz_feedback_shown` | — | `ms` (submit → feedback) | Feedback screen reached |
 | `quiz_question_timeout` | — | `had_answer` | Question timer reached 0 |
 | `quiz_paste_blocked` | — | — | Writing paste / large insert blocked |
+| `quiz_answer_blocked` | — | `status`: `no_speech`, `recording_too_short` (SQ/PRONUNCIATION), `blank`, `too_short`, `gibberish`, `wrong_script`, `copied_question` (WQ) | Step A: the app stopped the answer before any upload or marking call |
 
 Every event's metadata also carries the device under the app (RN #45):
 - `os`: `ios`, `android` or `desktop`. `student_sessions.device` says only `web` for every

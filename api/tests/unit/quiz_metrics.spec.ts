@@ -228,11 +228,41 @@ test.group('Quiz metrics: app events', () => {
     timedOut: null,
     hadAnswer: null,
     questionType: 'SQ',
+    status: null,
+    voicedMs: null,
+    trimmedMs: null,
+    textStatus: null,
     device: 'web',
     appVersion: null,
     os: 'ios',
     inApp: false,
     ...over,
+  })
+
+  test('step A: answers the app stopped, silent recordings and the silence trimmed', ({ assert }) => {
+    const rows = eventMetrics(
+      [
+        ev('quiz_record_stopped', 0, { seconds: 9, voicedMs: 6000, trimmedMs: 2500 }),
+        ev('quiz_record_stopped', 1, { seconds: 4, voicedMs: 0, trimmedMs: null }),
+        ev('quiz_answer_blocked', 1, { status: 'no_speech' }),
+        ev('quiz_record_stopped', 2, { seconds: 0.5 }),
+        ev('quiz_answer_blocked', 2, { status: 'recording_too_short' }),
+        ev('quiz_answer_submitted', 3, { questionType: 'WQ', textStatus: 'ok' }),
+        ev('quiz_answer_blocked', 4, { questionType: 'WQ', status: 'gibberish' }),
+        ev('quiz_answer_blocked', 5, { questionType: 'WQ', status: 'too_short' }),
+      ],
+      dayOf,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.deepInclude(one(rows, 'ev_record_silent_share'), { num: 2, den: 3 }, 'silent or under 1 s, of recordings stopped')
+    assert.deepInclude(one(rows, 'ev_wq_blocked_share'), { num: 2, den: 3 }, 'stopped Writing submits, of Writing submits tried')
+    assert.equal(one(rows, 'ev_answer_blocked').num, 4)
+    assert.equal(one(rows, 'ev_answer_blocked', 'status:gibberish').num, 1)
+    assert.equal(one(rows, 'ev_answer_blocked', 'status:no_speech').num, 1)
+    const trimmed = one(rows, 'ev_trimmed_seconds')
+    assert.equal(trimmed.den, 1, 'only recordings that report a trim')
+    assert.closeTo(trimmed.num, 2.5, 1e-9)
   })
 
   test('recording failures are a share of started + failed, with the error as a segment', ({ assert }) => {

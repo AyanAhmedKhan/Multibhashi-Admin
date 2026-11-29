@@ -44,6 +44,7 @@ const SECONDS = [0, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600]
 const SCORE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 const WAIT_MS = [0, 2000, 5000, 10_000, 20_000, 40_000, 60_000, 90_000]
 const RECORDED = [0, 3, 5, 10, 20, 30, 45, 58]
+const TRIMMED = [0, 0.5, 1, 2, 3, 5, 8, 12, 20, 30]
 
 const m = (
   key: string,
@@ -106,6 +107,11 @@ export const METRICS: MetricDef[] = [
   m('ev_rerecord_share', 'Questions re-recorded', 'rate', 'events', '%', 'context', ['4', '5'], 'SQ questions (learner, attempt, day) with more than one recording stopped.'),
   m('ev_recorded_seconds', 'Recording length', 'distribution', 'events', 's', 'context', ['2', '3'], 'quiz_record_stopped seconds.', RECORDED),
   m('ev_paste_blocked_rate', 'Paste blocks per Writing question', 'rate', 'events', '%', 'context', ['5'], 'quiz_paste_blocked of WQ questions shown.'),
+  // Step A (Dec 2026): the app stops silent recordings and unmarkable writing before any paid call
+  m('ev_answer_blocked', 'Answers stopped before sending', 'count', 'events', 'answers', 'context', ['1', '2', '3', '4'], 'quiz_answer_blocked, by reason (segment status:…): a silent or too-short recording, blank, too short, random typing, the wrong script, a copy of the question.'),
+  m('ev_record_silent_share', 'Recordings stopped as silent', 'rate', 'events', '%', 'down', ['4'], 'Recordings the app did not upload because it heard no speech or they were under 1 s, of recordings stopped.'),
+  m('ev_wq_blocked_share', 'Writing answers stopped before sending', 'rate', 'events', '%', 'down', ['2', '3'], 'Writing submits the app stopped (blank, too short, random typing…), of Writing submits tried.'),
+  m('ev_trimmed_seconds', 'Silence trimmed per recording', 'distribution', 'events', 's', 'context', ['4'], 'quiz_record_stopped trimmed_ms: silence cut off before upload (speech-to-text bills every second sent).', TRIMMED),
 
   // ---- cost (provider bills, allocated per answer; estimates labelled)
   // Total spend follows volume (a bulk assignment doubles it), so it is context; ₹ per answer is the signal
@@ -360,6 +366,8 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       case 'quiz_record_stopped': {
         const secs = e.seconds ?? e.durationSec
         acc.value(day, 'ev_recorded_seconds', s, secs)
+        acc.rate(day, 'ev_record_silent_share', s, false)
+        if (e.trimmedMs !== null && e.trimmedMs !== undefined) acc.value(day, 'ev_trimmed_seconds', s, e.trimmedMs / 1000)
         if (type === 'SQ') {
           const key = `${e.userId}|${e.logId ?? '-'}|${e.questionId ?? '-'}|${day}`
           const cur = recordings.get(key) ?? { day, segments: s, stops: 0 }
@@ -370,6 +378,12 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       }
       case 'quiz_answer_submitted':
         if (sw) acc.rate(day, 'ev_submit_failed_rate', s, false)
+        if (type === 'WQ') acc.rate(day, 'ev_wq_blocked_share', s, false)
+        break
+      case 'quiz_answer_blocked':
+        acc.count(day, 'ev_answer_blocked', [...s, seg('status', e.status)])
+        if (e.status === 'no_speech' || e.status === 'recording_too_short') acc.hit(day, 'ev_record_silent_share', s)
+        if (type === 'WQ') acc.rate(day, 'ev_wq_blocked_share', s, true)
         break
       case 'quiz_submit_failed':
         if (sw) {
