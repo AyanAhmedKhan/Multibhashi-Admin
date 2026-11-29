@@ -102,5 +102,11 @@ erase). The demo/dev commands and the test suite refuse to run against a non-loc
   `15 22 * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:daily-metrics >> /var/log/mb-admin-quiz-metrics.log 2>&1`
   (03:45 IST).
   Settled days are frozen and never rewritten; `--force` exists only for a definition bug fix.
+- Quiz spend alert: hourly, estimates today's quiz AI spend from today's answers × the last week's
+  settled ₹ per answer and posts to ntfy once when it passes `QUIZ_SPEND_ALERT_INR` (default 3500),
+  or is on course to after 10:00 IST. Set `QUIZ_ALERT_NTFY_TOPIC` (the topic the other alerts use),
+  then from the host's crontab:
+  `5 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:spend-alert >> /var/log/mb-admin-quiz-spend.log 2>&1`
+  `node ace quiz:spend-alert --dry-run` prints the estimate without sending.
 - `console:dev-schema` and `console:seed-demo` refuse to run unless `NODE_ENV=development`
   and the database is on localhost.

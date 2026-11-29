@@ -190,6 +190,12 @@ is a new `DEFINITION_VERSION`, stored beside the old rows.
 - Once after deploying: `node ace quiz:seed-releases`, then `node ace quiz:daily-metrics --backfill`
   (2026-09-01 → today, 4 days at a time; off-peak, it reads the live answer tables).
 - Daily at 03:45 IST, after the provider sync: `node ace quiz:daily-metrics` (the last 7 days).
+- Hourly: `node ace quiz:spend-alert`. The bills arrive a day late, so it estimates today's spend
+  from today's Speaking and marked answers × the last 7 settled days' ₹ per answer (days with at
+  least 200 answers). It posts to ntfy (`QUIZ_ALERT_NTFY_TOPIC`) once when the estimate passes
+  `QUIZ_SPEND_ALERT_INR` (₹3,500 by default, about 1.5× late-November spend), or once when the
+  day's projection does after 10:00 IST. Each alert is recorded in the audit log
+  (`analytics.quiz_spend.alerted`), which is also how it knows it has already been sent.
 - `GET /api/insights/quiz-metrics` (status + catalog) and `/api/insights/quiz-metrics/series`
   (one metric's rows for a segment and window); cost metrics need `analytics.cost.read`.
 

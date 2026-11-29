@@ -76,6 +76,9 @@ const env = await Env.create(new URL('../', import.meta.url), {
   */
   // An OpenAI organisation Admin key (Usage + Costs APIs), not a normal API key.
   OPENAI_ADMIN_KEY: Env.schema.string.optional(),
+  // quiz:spend-alert: the daily ₹ threshold (default 3500) and the ntfy topic it posts to
+  QUIZ_SPEND_ALERT_INR: Env.schema.number.optional(),
+  QUIZ_ALERT_NTFY_TOPIC: Env.schema.string.optional(),
   // Attribution: the quiz backend's OpenAI project id and/or API key ids (comma separated).
   OPENAI_QUIZ_PROJECT_ID: Env.schema.string.optional(),
   OPENAI_QUIZ_API_KEY_IDS: Env.schema.string.optional(),
