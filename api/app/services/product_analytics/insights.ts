@@ -4,7 +4,7 @@ import { ACTIVE, DWELL_EDGES, FEATURES, FUNNELS, FUNNEL_BY_KEY } from '#services
 import { publicStatus, readWarehouseConfig, type WarehouseConfig } from '#services/product_analytics/config'
 import { yesterdayIst } from '#services/product_analytics/models'
 import * as Q from '#services/product_analytics/insights_sql'
-import { DEVICE_TYPE_LABELS, type DeviceType } from '#services/product_analytics/device_type'
+import { BROWSER_LABELS, DEVICE_TYPE_LABELS, OS_LABELS, type DeviceType } from '#services/product_analytics/device_type'
 import { bigQueryWarehouse, bqMessage, isMissingColumn, isNotFound, num, numOrNull, refsOf, str, type QueryParams, type Refs, type Warehouse } from '#services/product_analytics/warehouse'
 import { NOT_REPORTED, UNKNOWN_BRAND, deviceLabel, lookupDeviceNames, type DeviceNames } from '#services/device_names'
 
@@ -59,17 +59,6 @@ export interface DevicesData {
   screens: DeviceRow[]
 }
 
-export const OS_LABELS: Record<string, string> = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', chromeos: 'ChromeOS', linux: 'Linux', other: 'Other' }
-export const BROWSER_LABELS: Record<string, string> = {
-  chrome: 'Chrome',
-  samsung: 'Samsung Internet',
-  safari: 'Safari',
-  firefox: 'Firefox',
-  edge: 'Edge',
-  opera: 'Opera',
-  in_app: 'In-app browser',
-  other: 'Other browser',
-}
 const osLabel = (os: string | null | undefined) => OS_LABELS[os ?? ''] ?? 'Other'
 const typeLabel = (t: string | null | undefined) => DEVICE_TYPE_LABELS[(t ?? 'unknown') as DeviceType] ?? DEVICE_TYPE_LABELS.unknown
 export const MEMORY_BUCKETS = ['2 GB or less', '4 GB', '8 GB or more']

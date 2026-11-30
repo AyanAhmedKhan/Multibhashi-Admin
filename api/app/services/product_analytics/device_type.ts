@@ -28,6 +28,19 @@ export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
   unknown: 'Not known',
 }
 
+/** The app's os and browser values (parseUserAgent), as people read them. */
+export const OS_LABELS: Record<string, string> = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', chromeos: 'ChromeOS', linux: 'Linux', other: 'Other' }
+export const BROWSER_LABELS: Record<string, string> = {
+  chrome: 'Chrome',
+  samsung: 'Samsung Internet',
+  safari: 'Safari',
+  firefox: 'Firefox',
+  edge: 'Edge',
+  opera: 'Opera',
+  in_app: 'In-app browser',
+  other: 'Other browser',
+}
+
 const MOBILE_OS = ['android', 'ios']
 const COMPUTER_OS = ['windows', 'macos', 'chromeos']
 

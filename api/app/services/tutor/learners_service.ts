@@ -5,6 +5,7 @@ import learnerMemoryService from '#services/tutor/memory_service'
 import { maskEmail, maskName, maskPhone } from '#helpers/mask'
 import { realName } from '#helpers/learner_name'
 import { tableExists, withoutSecrets } from '#helpers/schema'
+import { readLearnerDevices } from '#services/tutor/learner_devices'
 import type { Actor } from '#services/actor'
 
 interface LearnerRow {
@@ -170,9 +171,9 @@ class LearnersService {
       (await tableExists('student_sessions'))
         ? db.from('student_sessions').where('user_id', id).select(db.raw('MAX(last_heartbeat) as last_seen'), db.raw(`SUM(CASE WHEN started_at >= ${since30} THEN 1 ELSE 0 END) as sessions_30d`), db.raw(`SUM(CASE WHEN started_at >= ${since30} THEN active_seconds ELSE 0 END) as app_seconds_30d`)).first()
         : null,
-      (await tableExists('student_sessions'))
-        ? db.from('student_sessions').where('user_id', id).groupBy('device', 'app_version').select('device', 'app_version').max('last_heartbeat as last_seen').orderBy('last_seen', 'desc').limit(5)
-        : [],
+      // One line per device; with the device details where teachers-dashboard stores them
+      // (student_sessions.device_info, read only where the column exists), else device / version.
+      (await tableExists('student_sessions')) ? readLearnerDevices(id, since30) : [],
       (await tableExists('student_learning_segments'))
         ? db.from('student_learning_segments').where('user_id', id).where('started_at', '>=', since30).groupBy('screen_type').select('screen_type').sum('active_seconds as active').count('* as visits').orderBy('active', 'desc')
         : [],
@@ -195,7 +196,7 @@ class LearnersService {
         lastSeen: lastSeen ? new Date(lastSeen).toISOString() : null,
         sessions30d: Number(sessions?.sessions_30d ?? 0),
         appMinutes30d: Math.round(Number(sessions?.app_seconds_30d ?? 0) / 60),
-        devices: devices.map((d: Record<string, unknown>) => ({ device: d.device, appVersion: d.app_version, lastSeen: Number(d.last_seen) ? new Date(Number(d.last_seen)).toISOString() : null })),
+        devices,
         screens30d: segments.map((s: Record<string, unknown>) => ({ screen: s.screen_type, visits: Number(s.visits), minutes: Math.round(Number(s.active) / 60) })),
       },
       bookings: bookings.map((b: Record<string, unknown>) => withoutSecrets(b)),

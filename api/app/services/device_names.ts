@@ -134,6 +134,14 @@ export function deviceLabel(model: string | null | undefined, names: DeviceNames
   return `${words} (${code})`
 }
 
+/** "Samsung Galaxy A12": brand and name without the code (the learner profile); the code when unknown; null without one. */
+export function deviceName(model: string | null | undefined, names: DeviceNames): string | null {
+  const code = typeof model === 'string' ? model.trim() : ''
+  if (!code) return null
+  const label = deviceLabel(code, names)
+  return label.endsWith(` (${code})`) ? label.slice(0, -(code.length + 3)) : label
+}
+
 /** The brand of a model code, or "Other / unknown". */
 export function brandOf(model: string | null | undefined, names: DeviceNames): string {
   const code = typeof model === 'string' ? model.trim().toLowerCase() : ''
