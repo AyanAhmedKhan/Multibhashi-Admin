@@ -18,14 +18,17 @@ CREATE TABLE IF NOT EXISTS `{{project}}.{{dataset}}.m_health_daily` (
   modelled_at TIMESTAMP,
   device_type STRING,
   os STRING,
-  os_version STRING
+  os_version STRING,
+  users_hll BYTES
 )
 PARTITION BY event_date
 CLUSTER BY kind, name
 OPTIONS (description = 'Errors, slow API calls and web vitals per IST day (model).');
 
--- Device details (design/device-insights): errors and failures per device type, OS and OS version.
+-- Device details (design/device-insights): errors and failures per device type, OS and OS version;
+-- users_hll is the day's HLL sketch of the people, so a date range counts each learner once.
 ALTER TABLE `{{project}}.{{dataset}}.m_health_daily`
   ADD COLUMN IF NOT EXISTS device_type STRING,
   ADD COLUMN IF NOT EXISTS os STRING,
-  ADD COLUMN IF NOT EXISTS os_version STRING;
+  ADD COLUMN IF NOT EXISTS os_version STRING,
+  ADD COLUMN IF NOT EXISTS users_hll BYTES;

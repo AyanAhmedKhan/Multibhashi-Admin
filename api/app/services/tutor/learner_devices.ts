@@ -117,7 +117,11 @@ export function summariseDevices(rows: DeviceSessionRow[], names: DeviceNames): 
     if (info) g.infos.push(info)
     groups.set(key, g)
   }
-  return [...groups.values()]
+  // Once a device has details, the plain lines (sessions from before the app update, or while
+  // opted out) would show the same phone twice and take places from the five.
+  const all = [...groups.values()]
+  const detailed = all.filter((g) => g.infos.length)
+  return (detailed.length ? detailed : all)
     .sort((a, b) => b.at - a.at)
     .slice(0, MAX_DEVICES)
     .map((g) => {

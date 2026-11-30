@@ -237,8 +237,21 @@ test.group('Daily models (MUL-151)', () => {
     for (const sql of [sessionsSql(r), screenDailySql(r), featureDailySql(r), userFirstsSql(r), ...FUNNELS.map((f) => funnelSql(r, f))]) {
       assert.include(sql, 'IFNULL(e.opted_out, FALSE) = FALSE')
     }
-    assert.notInclude(healthDailySql(r), 'opted_out')
+    // Health keeps opted-out learners' essential events: opted_out never filters its rows…
+    assert.notMatch(healthDailySql(r), /WHERE[^\n]*opted_out/)
     assert.include(healthDailySql(r), "e.event_name IN ('app_error', 'api_slow', 'web_vital', 'quiz_submit_failed')")
+  })
+
+  test('health: an event sent after opting out never borrows its session’s device details', ({ assert }) => {
+    // A learner who opts out mid-session: the session row holds their earlier details.
+    assert.include(healthDailySql(r), 's.session_id = e.session_id AND NOT IFNULL(e.opted_out, FALSE)')
+  })
+
+  test('health: people are a daily HLL sketch, so a range counts each learner once', ({ assert }) => {
+    const sql = healthDailySql(r)
+    const columns = /INSERT INTO [^(]+\(([^)]+)\)/.exec(sql)![1].split(',').map((c) => c.trim())
+    assert.include(columns, 'users_hll')
+    assert.include(sql, 'HLL_COUNT.INIT(person)')
   })
 
   test('sessions: the device type and the first non-null value of each device detail (design/device-insights §7.4)', ({ assert }) => {

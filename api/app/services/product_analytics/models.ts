@@ -264,7 +264,7 @@ export function healthDailySql(r: Refs) {
   return replacePartition(
     r.t('m_health_daily'),
     'event_date',
-    `INSERT INTO ${r.t('m_health_daily')} (event_date, kind, name, screen, app_version, platform, events, users, p50, p75, p95, poor, modelled_at, device_type, os, os_version)
+    `INSERT INTO ${r.t('m_health_daily')} (event_date, kind, name, screen, app_version, platform, events, users, p50, p75, p95, poor, modelled_at, device_type, os, os_version, users_hll)
 WITH m AS (
   SELECT
     CASE e.event_name WHEN 'app_error' THEN 'error' WHEN 'api_slow' THEN 'api_slow' WHEN 'quiz_submit_failed' THEN 'failure' ELSE 'web_vital' END AS kind,
@@ -279,12 +279,12 @@ WITH m AS (
     COALESCE(s.os, e.os) AS os,
     COALESCE(s.os_version, e.os_version) AS os_version
   FROM ${r.t('events_raw')} e
-  LEFT JOIN ${r.t('m_sessions')} s ON s.session_date = ${D} AND s.session_id = e.session_id
+  LEFT JOIN ${r.t('m_sessions')} s ON s.session_date = ${D} AND s.session_id = e.session_id AND NOT IFNULL(e.opted_out, FALSE)
   WHERE e.event_date = ${D} AND e.event_name IN (${sqlList(HEALTH_EVENTS)})
 )
 SELECT ${D}, kind, name, screen, app_version, platform, COUNT(*), COUNT(DISTINCT person),
   APPROX_QUANTILES(v, 100)[SAFE_OFFSET(50)], APPROX_QUANTILES(v, 100)[SAFE_OFFSET(75)], APPROX_QUANTILES(v, 100)[SAFE_OFFSET(95)],
-  COUNTIF(rating = 'poor'), CURRENT_TIMESTAMP(), device_type, os, os_version
+  COUNTIF(rating = 'poor'), CURRENT_TIMESTAMP(), device_type, os, os_version, HLL_COUNT.INIT(person)
 FROM m
 GROUP BY kind, name, screen, app_version, platform, device_type, os, os_version`
   )

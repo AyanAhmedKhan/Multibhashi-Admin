@@ -480,6 +480,13 @@ test.group('Product insights: SQL (MUL-152)', () => {
     assert.include(Q.freshnessSql(r), "event_date >= DATE_SUB(CURRENT_DATE('Asia/Kolkata'), INTERVAL 3 DAY)")
   })
 
+  test('the Health device splits count people by merging the daily sketches, never by summing days', ({ assert }) => {
+    for (const sql of [Q.healthSql(r).errorsByDevice, Q.healthSql(r).failuresByDevice]) {
+      assert.include(sql, 'HLL_COUNT.MERGE(users_hll) AS users')
+      assert.notInclude(sql, 'SUM(users)')
+    }
+  })
+
   test('no window aggregates a SELECT alias (BigQuery reads it as an aggregate of an aggregate)', ({ assert }) => {
     // 1 Dec 2026: `SUM(events) AS events … QUALIFY ROW_NUMBER() OVER (… ORDER BY SUM(events) …)`
     // passed every unit test and was refused by the production dry run (analytics:check-sql).

@@ -35,7 +35,7 @@ function ByDevice({ title, description, rows, unit }: { title: string; descripti
       }
     >
       {shown.length ? (
-        <Table head={['Device', 'OS version', unit, '≈ People']}>
+        <Table head={['Device', 'OS version', unit, 'People']}>
           {shown.map((r, i) => (
             <tr key={i} className="border-b">
               <Td className="font-medium">{TYPE_LABEL[r.deviceType] ?? r.deviceType}</Td>
@@ -133,13 +133,13 @@ export function HealthTab({ days }: { days: number }) {
           <div className="grid gap-6 lg:grid-cols-2">
             <ByDevice
               title="Quiz submit failures by device"
-              description="quiz_submit_failed, by device type and OS version. Learners who opted out of analytics don’t send it. People are summed per day (≈)."
+              description="quiz_submit_failed, by device type and OS version. Learners who opted out of analytics don’t send it."
               rows={d.failuresByDevice}
               unit="Failures"
             />
             <ByDevice
               title="App errors by device"
-              description="app_error, by device type and OS version (opted-out learners included). People are summed per day (≈)."
+              description="app_error, by device type and OS version (opted-out learners included)."
               rows={d.errorsByDevice}
               unit="Errors"
             />

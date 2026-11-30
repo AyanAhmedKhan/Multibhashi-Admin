@@ -404,10 +404,10 @@ const HEALTH = (r: Refs, kind: string) => `FROM ${r.t('m_health_daily')} WHERE k
 
 /**
  * One health kind by device type, OS and OS version (design/device-insights): the top 15 of each
- * device type, so the page can filter by type. users is summed over days and screens (≈ people).
+ * device type, so the page can filter by type. users merges the daily HLL sketches: each learner once.
  */
 const healthByDevice = (r: Refs, kind: string) =>
-  `SELECT device_type, os, os_version, SUM(events) AS events, SUM(users) AS users ${HEALTH(r, kind)} GROUP BY device_type, os, os_version QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY events DESC, os, os_version) <= 15 ORDER BY events DESC`
+  `SELECT device_type, os, os_version, SUM(events) AS events, HLL_COUNT.MERGE(users_hll) AS users ${HEALTH(r, kind)} GROUP BY device_type, os, os_version QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY events DESC, os, os_version) <= 15 ORDER BY events DESC`
 
 export function healthSql(r: Refs) {
   return {

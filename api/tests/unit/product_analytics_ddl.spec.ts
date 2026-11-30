@@ -42,6 +42,8 @@ const ADDED_COLUMNS: Record<string, { name: string; type: string }[]> = {
     { name: 'device_type', type: 'STRING' },
     { name: 'os', type: 'STRING' },
     { name: 'os_version', type: 'STRING' },
+    // People per device split, merged over a range without double counting (like m_screen_daily).
+    { name: 'users_hll', type: 'BYTES' },
   ],
 }
 

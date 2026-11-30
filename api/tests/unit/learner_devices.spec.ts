@@ -72,6 +72,14 @@ test.group('Learner profile: devices (design/device-insights §7.7)', () => {
     assert.equal(devices[0].osVersion, '13')
   })
 
+  test('once a device has details, the plain lines (sessions before the update or while opted out) are left out', ({ assert }) => {
+    const devices = summariseDevices([row(phone, T - H), row(null, T - 30 * H, { device: 'web', app_version: '1.3.0' }), row(null, T, { device: 'web', app_version: '1.4.0' })], NAMES)
+    assert.deepEqual(
+      devices.map((d) => d.label),
+      ['Samsung Galaxy A12 · Android 13 · Chrome 131 · 360×800 · 4 GB']
+    )
+  })
+
   test('rows without device_info keep today’s shape (device · app version, no label)', ({ assert }) => {
     const devices = summariseDevices(
       [row(null, T, { device: 'web', app_version: '1.2.0' }), row(null, T - H, { device: 'web', app_version: '1.2.0' }), row(null, T - 2 * H, { device: 'android', app_version: null }), row({}, T - 3 * H, { device: 'ios', app_version: '1.1.0' })],
