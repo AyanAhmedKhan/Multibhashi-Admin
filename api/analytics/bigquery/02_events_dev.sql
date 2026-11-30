@@ -27,7 +27,16 @@ CREATE TABLE IF NOT EXISTS `{{project}}.{{dataset}}.events_dev` (
   country STRING,
   region STRING,
   opted_out BOOL,
-  props JSON
+  props JSON,
+  os_version STRING,
+  device_model STRING,
+  browser_version STRING,
+  screen_w INT64,
+  screen_h INT64,
+  dpr FLOAT64,
+  device_memory FLOAT64,
+  cpu_cores INT64,
+  touch BOOL
 )
 PARTITION BY event_date
 CLUSTER BY event_name, user_id
@@ -37,3 +46,15 @@ OPTIONS (
 );
 
 ALTER TABLE `{{project}}.{{dataset}}.events_dev` SET OPTIONS (partition_expiration_days = 30);
+
+-- Device details (design/device-insights): the same columns as events_raw.
+ALTER TABLE `{{project}}.{{dataset}}.events_dev`
+  ADD COLUMN IF NOT EXISTS os_version STRING,
+  ADD COLUMN IF NOT EXISTS device_model STRING,
+  ADD COLUMN IF NOT EXISTS browser_version STRING,
+  ADD COLUMN IF NOT EXISTS screen_w INT64,
+  ADD COLUMN IF NOT EXISTS screen_h INT64,
+  ADD COLUMN IF NOT EXISTS dpr FLOAT64,
+  ADD COLUMN IF NOT EXISTS device_memory FLOAT64,
+  ADD COLUMN IF NOT EXISTS cpu_cores INT64,
+  ADD COLUMN IF NOT EXISTS touch BOOL;
