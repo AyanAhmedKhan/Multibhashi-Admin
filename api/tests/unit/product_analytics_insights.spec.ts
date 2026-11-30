@@ -436,7 +436,7 @@ test.group('Product insights: pages (MUL-152)', () => {
     assert.deepEqual(a.errorsByDevice, [{ deviceType: 'tablet', os: 'ios', osVersion: '17', label: 'iOS 17', events: 5, users: 2 }])
     const sql = warehouse.sql.find((q) => q.includes("kind = 'failure'"))!
     // The top 15 of each device type, so the page's device-type filter has rows for each.
-    assert.include(sql, 'QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY SUM(events) DESC, os, os_version) <= 15')
+    assert.include(sql, 'QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY events DESC, os, os_version) <= 15')
   })
 
   test('health: before m_health_daily has the device columns, the device splits are empty and the rest still loads', async ({ assert }) => {
@@ -478,6 +478,19 @@ test.group('Product insights: SQL (MUL-152)', () => {
   test('pages read the modelled tables, never the raw events (DESIGN §9)', ({ assert }) => {
     for (const sql of pages()) assert.notInclude(sql, 'events_raw', sql)
     assert.include(Q.freshnessSql(r), "event_date >= DATE_SUB(CURRENT_DATE('Asia/Kolkata'), INTERVAL 3 DAY)")
+  })
+
+  test('no window aggregates a SELECT alias (BigQuery reads it as an aggregate of an aggregate)', ({ assert }) => {
+    // 1 Dec 2026: `SUM(events) AS events … QUALIFY ROW_NUMBER() OVER (… ORDER BY SUM(events) …)`
+    // passed every unit test and was refused by the production dry run (analytics:check-sql).
+    for (const sql of pages()) {
+      const aliases = new Set([...sql.matchAll(/\bAS (\w+)/gi)].map((m) => m[1].toLowerCase()))
+      for (const [, window] of sql.matchAll(/OVER \(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)) {
+        for (const [, fn, arg] of window.matchAll(/\b(SUM|COUNT|MAX|MIN|AVG)\((\w+)\)/gi)) {
+          assert.isFalse(aliases.has(arg.toLowerCase()), `${fn}(${arg}) inside OVER(…) re-aggregates the alias ${arg}: ${sql.slice(0, 120)}`)
+        }
+      }
+    }
   })
 
   test('values are parameters, never spliced in', ({ assert }) => {
