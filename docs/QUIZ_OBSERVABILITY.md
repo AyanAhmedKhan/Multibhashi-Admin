@@ -33,7 +33,7 @@ and `metadata` holding ONLY the fields below plus `quiz_id`, `question_id`,
 | `quiz_question_shown` | — | — | A question appears |
 | `quiz_record_started` | — | — | Microphone open and recording |
 | `quiz_record_failed` | — | `error`: `NotAllowedError`, `NotFoundError`, `NotReadableError`, `SecurityError`, `unsupported`, `other` | Recording could not start |
-| `quiz_record_stopped` | recorded seconds (rounded) | `seconds` (2 dp), `reason`: `user`, `cap`, `timeout`, `blur`, `unmount`; from step A `voiced_ms` (speech heard) and `trimmed_ms` (silence cut off before upload) | Recording ended (from step A: when the voice check finishes) |
+| `quiz_record_stopped` | recorded seconds (rounded) | `seconds` (2 dp), `reason`: `user`, `cap`, `timeout`, `blur`, `unmount`; from step A `voiced_ms` (speech heard) and `trimmed_ms` (silence cut off before upload); from step E `quality` (`quiet`, `sparse`, `clipping`) and the reasons `mic_lost` and `device_change`; Pronunciation sends the full Speaking event set | Recording ended (from step A: when the voice check finishes) |
 | `quiz_record_deleted` | recorded seconds | `seconds` | Learner deleted a recording |
 | `quiz_answer_submitted` | — | `timed_out`, `seconds` (SQ), `words`, `chars` (WQ); from step A `text_status` (WQ: the shared text check's verdict, e.g. `ok`, `short`, `padded`) | Submit, or timeout auto-submit |
 | `quiz_stt_result` | — | `ms`, `outcome`: `ok`, `no_speech`, `failed`, `http_status` | Speech-to-text answered |
@@ -42,6 +42,7 @@ and `metadata` holding ONLY the fields below plus `quiz_id`, `question_id`,
 | `quiz_feedback_shown` | — | `ms` (submit → feedback) | Feedback screen reached |
 | `quiz_question_timeout` | — | `had_answer` | Question timer reached 0 |
 | `quiz_paste_blocked` | — | — | Writing paste / large insert blocked |
+| `quiz_mic_check` | — | `result`: `ok`, `quiet`, `clipping`, `no_speech`, `blocked`, `missing`, `busy`, `unsupported`, `in_app`, `unknown`, `skipped` | Step E: the microphone check before a quiz with Speaking or Pronunciation questions (web) |
 | `quiz_answer_blocked` | — | `status`: `no_speech`, `recording_too_short` (SQ/PRONUNCIATION), `blank`, `too_short`, `gibberish`, `wrong_script`, `copied_question` (WQ) | Step A: the app stopped the answer before any upload or marking call |
 
 Every event's metadata also carries the device under the app (RN #45):

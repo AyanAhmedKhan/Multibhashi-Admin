@@ -232,6 +232,8 @@ test.group('Quiz metrics: app events', () => {
     voicedMs: null,
     trimmedMs: null,
     textStatus: null,
+    result: null,
+    quality: null,
     device: 'web',
     appVersion: null,
     os: 'ios',
@@ -263,6 +265,26 @@ test.group('Quiz metrics: app events', () => {
     const trimmed = one(rows, 'ev_trimmed_seconds')
     assert.equal(trimmed.den, 1, 'only recordings that report a trim')
     assert.closeTo(trimmed.num, 2.5, 1e-9)
+  })
+
+  test('step E: microphone checks by result, and recordings with a quality warning', ({ assert }) => {
+    const rows = eventMetrics(
+      [
+        ev('quiz_mic_check', 0, { result: 'ok' }),
+        ev('quiz_mic_check', 1, { result: 'quiet' }),
+        ev('quiz_mic_check', 2, { result: 'skipped' }),
+        ev('quiz_mic_check', 3, { result: 'cancelled' }),
+        ev('quiz_record_stopped', 4, { seconds: 12, quality: 'quiet' }),
+        ev('quiz_record_stopped', 5, { seconds: 20 }),
+      ],
+      dayOf,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.equal(one(rows, 'ev_mic_check').num, 4)
+    assert.equal(one(rows, 'ev_mic_check', 'result:skipped').num, 1)
+    assert.deepInclude(one(rows, 'ev_mic_check_ok_share'), { num: 1, den: 2 }, 'skipped and cancelled checks are left out')
+    assert.deepInclude(one(rows, 'ev_record_quality_share'), { num: 1, den: 2 })
   })
 
   test('recording failures are a share of started + failed, with the error as a segment', ({ assert }) => {

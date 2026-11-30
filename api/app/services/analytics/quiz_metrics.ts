@@ -111,6 +111,10 @@ export const METRICS: MetricDef[] = [
   m('ev_answer_blocked', 'Answers stopped before sending', 'count', 'events', 'answers', 'context', ['1', '2', '3', '4'], 'quiz_answer_blocked, by reason (segment status:…): a silent or too-short recording, blank, too short, random typing, the wrong script, a copy of the question.'),
   m('ev_record_silent_share', 'Recordings stopped as silent', 'rate', 'events', '%', 'down', ['4'], 'Recordings the app did not upload because it heard no speech or they were under 1 s, of recordings stopped.'),
   m('ev_wq_blocked_share', 'Writing answers stopped before sending', 'rate', 'events', '%', 'down', ['2', '3'], 'Writing submits the app stopped (blank, too short, random typing…), of Writing submits tried.'),
+  // Step E: the microphone check before the quiz, and the quality warning before submit
+  m('ev_mic_check', 'Microphone checks', 'count', 'events', 'checks', 'context', ['4'], 'quiz_mic_check, by result (segment result:…); skipped counts too.'),
+  m('ev_mic_check_ok_share', 'Microphone checks that worked', 'rate', 'events', '%', 'up', ['4'], 'quiz_mic_check result ok, of checks that ran (skipped and cancelled left out).'),
+  m('ev_record_quality_share', 'Recordings with a quality warning', 'rate', 'events', '%', 'down', ['4'], 'quiz_record_stopped with quality quiet, sparse or clipping, of recordings stopped.'),
   m('ev_trimmed_seconds', 'Silence trimmed per recording', 'distribution', 'events', 's', 'context', ['4'], 'quiz_record_stopped trimmed_ms: silence cut off before upload (speech-to-text bills every second sent).', TRIMMED),
 
   // ---- cost (provider bills, allocated per answer; estimates labelled)
@@ -367,6 +371,7 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
         const secs = e.seconds ?? e.durationSec
         acc.value(day, 'ev_recorded_seconds', s, secs)
         acc.rate(day, 'ev_record_silent_share', s, false)
+        acc.rate(day, 'ev_record_quality_share', s, !!e.quality)
         if (e.trimmedMs !== null && e.trimmedMs !== undefined) acc.value(day, 'ev_trimmed_seconds', s, e.trimmedMs / 1000)
         if (type === 'SQ') {
           const key = `${e.userId}|${e.logId ?? '-'}|${e.questionId ?? '-'}|${day}`
@@ -379,6 +384,10 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       case 'quiz_answer_submitted':
         if (sw) acc.rate(day, 'ev_submit_failed_rate', s, false)
         if (type === 'WQ') acc.rate(day, 'ev_wq_blocked_share', s, false)
+        break
+      case 'quiz_mic_check':
+        acc.count(day, 'ev_mic_check', [...s, seg('result', e.result)])
+        if (e.result && e.result !== 'skipped' && e.result !== 'cancelled') acc.rate(day, 'ev_mic_check_ok_share', s, e.result === 'ok')
         break
       case 'quiz_answer_blocked':
         acc.count(day, 'ev_answer_blocked', [...s, seg('status', e.status)])
