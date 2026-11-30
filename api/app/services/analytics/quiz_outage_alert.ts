@@ -2,7 +2,8 @@ import db from '@adonisjs/lucid/services/db'
 import quizAnalytics from '#services/analytics/quiz_analytics'
 import type { AnswerRow } from '#services/analytics/quiz_analytics'
 import auditService from '#services/audit_service'
-import { postNtfy } from '#services/analytics/ntfy'
+import { ntfyConfigured, postNtfy } from '#services/analytics/ntfy'
+import { withJobLock } from '#services/analytics/job_lock'
 
 /**
  * A marking outage, caught while it happens (the quiz plan: "more we can do", item 2). Ten
@@ -108,13 +109,38 @@ class QuizOutageAlert {
     return windowCounts(rows)
   }
 
+  /**
+   * One check. A real run holds the job lock (an overlapping run returns skipped: 'locked') and
+   * records an alert only once it is delivered: with no topic set nothing is recorded, so the
+   * outage still alerts once a topic is configured.
+   */
   async run({ dryRun = false, now = Date.now() }: { dryRun?: boolean; now?: number } = {}) {
+    if (dryRun) return this.check({ dryRun, now })
+    const locked = await withJobLock('mb_admin_quiz_outage_alert', () =>
+      this.check({ dryRun, now })
+    )
+    return locked.ran
+      ? locked.value
+      : {
+          answers: 0,
+          failed: 0,
+          open: false,
+          kind: null,
+          delivered: false,
+          dryRun,
+          skipped: 'locked' as const,
+        }
+  }
+
+  async check({ dryRun, now }: { dryRun: boolean; now: number }) {
     const sinceMs = now - OUTAGE_ALERT.windowMin * 60_000
     const [c, last] = await Promise.all([this.counts(sinceMs), this.lastAlert()])
     const open = outageOpen(last, now)
     const kind = outageTransition(c, open)
     let delivered = false
     if (kind && !dryRun) {
+      if (!ntfyConfigured())
+        return { ...c, open, kind, delivered, dryRun, skipped: 'no_topic' as const }
       const text = outageText(kind, c, OUTAGE_ALERT.windowMin)
       // ntfy first: when it fails the run throws before anything is recorded, and the next run tries again
       delivered = await postNtfy({
@@ -136,7 +162,7 @@ class QuizOutageAlert {
         },
       })
     }
-    return { ...c, open, kind, delivered, dryRun }
+    return { ...c, open, kind, delivered, dryRun, skipped: null }
   }
 }
 

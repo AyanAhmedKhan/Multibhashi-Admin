@@ -115,5 +115,8 @@ erase). The demo/dev commands and the test suite refuse to run against a non-loc
   From the host's crontab:
   `*/10 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:outage-alert >> /var/log/mb-admin-quiz-outage.log 2>&1`
   `node ace quiz:outage-alert --dry-run` prints the last 30 minutes' counts without sending.
+- Both alerts hold a MySQL named lock while they run (an overlapping run sends nothing) and record an
+  alert in the audit log only once ntfy has it: with `QUIZ_ALERT_NTFY_TOPIC` unset nothing is sent or
+  recorded, and the command says what was due.
 - `console:dev-schema` and `console:seed-demo` refuse to run unless `NODE_ENV=development`
   and the database is on localhost.

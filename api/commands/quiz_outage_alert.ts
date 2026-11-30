@@ -18,10 +18,18 @@ export default class QuizOutageAlertCommand extends BaseCommand {
   async run() {
     const { default: alert } = await import('#services/analytics/quiz_outage_alert')
     const r = await alert.run({ dryRun: this.dryRun })
+    if (r.skipped === 'locked') {
+      this.logger.warning('another quiz:outage-alert run holds the lock: nothing sent')
+      return
+    }
     const pct = r.answers ? Math.round((r.failed / r.answers) * 100) : 0
     this.logger.info(
       `last 30 min: ${r.failed}/${r.answers} answers not marked (${pct}%); outage open: ${r.open}`
     )
-    if (r.kind) this.logger.warning(`${r.dryRun ? 'would send' : 'sent'}: ${r.kind}`)
+    if (r.skipped === 'no_topic')
+      this.logger.warning(
+        `${r.kind} due, but QUIZ_ALERT_NTFY_TOPIC is not set: nothing sent or recorded`
+      )
+    else if (r.kind) this.logger.warning(`${r.dryRun ? 'would send' : 'sent'}: ${r.kind}`)
   }
 }

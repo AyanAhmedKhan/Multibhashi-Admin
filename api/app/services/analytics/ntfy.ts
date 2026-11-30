@@ -35,9 +35,14 @@ export function ntfyRequest(topic: string, m: NtfyMessage, server = NTFY_SERVER)
   }
 }
 
+/** Whether alerts have somewhere to go (QUIZ_ALERT_NTFY_TOPIC is set and not blank). */
+export function ntfyConfigured() {
+  return !!String(env.get('QUIZ_ALERT_NTFY_TOPIC') ?? '').trim()
+}
+
 /** Sends one message. false when no topic is set; throws when ntfy refuses it or times out. */
 export async function postNtfy(m: NtfyMessage, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  const topic = env.get('QUIZ_ALERT_NTFY_TOPIC')
+  const topic = String(env.get('QUIZ_ALERT_NTFY_TOPIC') ?? '').trim()
   if (!topic) return false
   const { url, init } = ntfyRequest(topic, m)
   const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(10_000) })

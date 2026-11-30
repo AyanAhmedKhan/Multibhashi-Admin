@@ -3,7 +3,8 @@ import env from '#start/env'
 import { DAY_MS, istDayLabel, istDayOf, istDayStart } from '#helpers/ist'
 import quizAnalytics from '#services/analytics/quiz_analytics'
 import auditService from '#services/audit_service'
-import { postNtfy } from '#services/analytics/ntfy'
+import { ntfyConfigured, postNtfy } from '#services/analytics/ntfy'
+import { withJobLock } from '#services/analytics/job_lock'
 
 /**
  * Hourly guard on quiz AI spend (the quiz plan, step A: a daily alert at ₹3,500, about 1.5×
@@ -148,7 +149,28 @@ class QuizSpendAlert {
     return postNtfy({ title, message: body, priority: 4, tags: ['moneybag'] })
   }
 
-  async run({
+  /**
+   * One check. A real run holds the job lock (an overlapping run sends nothing) and records an
+   * alert only once it is delivered: with no topic set nothing is sent or recorded, so the day's
+   * alert still goes out once a topic is configured.
+   */
+  async run(opts: { dryRun?: boolean; thresholdInr?: number; now?: number } = {}) {
+    if (opts.dryRun) return { ...(await this.check(opts)), skipped: null }
+    const locked = await withJobLock('mb_admin_quiz_spend_alert', () => this.check(opts))
+    if (!locked.ran)
+      return {
+        skipped: 'locked' as const,
+        dryRun: false,
+        due: [] as AlertKind[],
+        delivered: [] as AlertKind[],
+      }
+    return {
+      ...locked.value,
+      skipped: !ntfyConfigured() && locked.value.due.length ? ('no_topic' as const) : null,
+    }
+  }
+
+  async check({
     dryRun = false,
     thresholdInr,
     now = Date.now(),
@@ -173,7 +195,7 @@ class QuizSpendAlert {
         ...counts,
         day: label,
       })
-      if (dryRun) continue
+      if (dryRun || !ntfyConfigured()) continue
       const ok = await this.notify(text.title, text.body)
       await auditService.record({
         actorEmail: 'quiz:spend-alert',
