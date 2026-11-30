@@ -16,7 +16,19 @@ function bq(answers: [RegExp | string, Record<string, unknown>[]][]) {
   })
 }
 
-const insightsOn = (warehouse: FakeWarehouse) => new ProductInsights({ config: TEST_CONFIG, warehouse, today: () => '2026-11-22' })
+/** Model names as console_device_names would give them (lower-cased codes). */
+const NAMES = new Map([
+  ['sm-a125f', { brand: 'Samsung', name: 'Galaxy A12' }],
+  ['sm-m315f', { brand: 'Samsung', name: 'Galaxy M31' }],
+  ['rmx3085', { brand: 'realme', name: 'realme 8' }],
+])
+const fakeNames = async (models: (string | null | undefined)[]) => new Map([...NAMES].filter(([code]) => models.some((m) => m?.toLowerCase() === code)))
+
+const insightsOn = (warehouse: FakeWarehouse) => new ProductInsights({ config: TEST_CONFIG, warehouse, today: () => '2026-11-22', deviceNames: fakeNames })
+
+/** The Devices query's answer: [dimension, value, people, sessions] rows. */
+const deviceRows = (rows: [string, string | null, number, number?][]) =>
+  bq([["'device_type' AS dimension", rows.map(([dimension, value, people, sessions]) => ({ dimension, value, people, sessions: sessions ?? people * 3 }))]])
 
 test.group('Product insights: states (MUL-152)', () => {
   test('without settings every page says "not connected" with the missing names only', async ({ assert }) => {
@@ -185,6 +197,200 @@ test.group('Product insights: pages (MUL-152)', () => {
     assert.equal(sql.params!.channel, 'google')
   })
 
+  test('overview: deviceTypes replace platforms, each with its label', async ({ assert }) => {
+    const warehouse = bq([
+      [
+        'SELECT device_type, COUNT(*) AS people',
+        [
+          { device_type: 'phone', people: 80, sessions: 400 },
+          { device_type: 'computer', people: 15, sessions: 60 },
+          { device_type: 'unknown', people: 5, sessions: 9 },
+        ],
+      ],
+    ])
+    const a = await insightsOn(warehouse).overview(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.notProperty(a, 'platforms')
+    assert.deepEqual(a.deviceTypes, [
+      { deviceType: 'phone', label: 'Phone', people: 80, sessions: 400 },
+      { deviceType: 'computer', label: 'Computer (PC or laptop)', people: 15, sessions: 60 },
+      { deviceType: 'unknown', label: 'Not known', people: 5, sessions: 9 },
+    ])
+  })
+
+  test('overview: without the device_type column in BigQuery, the device list is empty and the page still loads', async ({ assert }) => {
+    const warehouse = new FakeWarehouse((sql) => {
+      if (sql.includes('device_type')) throw Object.assign(new Error('Unrecognized name: device_type at [4:3]'), { code: 400 })
+      return []
+    })
+    const a = await insightsOn(warehouse).overview(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepEqual(a.deviceTypes, [])
+  })
+
+  test('devices: every breakdown adds up to totalPeople', async ({ assert }) => {
+    const warehouse = deviceRows([
+      ['device_type', 'phone', 70],
+      ['device_type', 'computer', 20],
+      ['device_type', 'tablet', 5],
+      ['device_type', 'unknown', 5],
+      ['os', 'android', 55],
+      ['os', 'ios', 15],
+      ['os', 'windows', 20],
+      ['os', 'linux', 5],
+      ['os', 'other', 5],
+      ['os_version', 'android 13', 30],
+      ['os_version', 'android 14', 20],
+      ['os_version', 'ios 17', 10],
+      ['os_version', 'windows ?', 15],
+      ['os_version', null, 25],
+      ['model', 'SM-A125F', 20],
+      ['model', 'sm-m315f', 10],
+      ['model', 'RMX3085', 10],
+      ['model', '~ios|phone|390x844', 10],
+      ['model', '~windows|computer', 15],
+      ['model', 'XT9999', 10],
+      ['model', null, 25],
+      ['browser', 'chrome 131', 50],
+      ['browser', 'samsung 27', 10],
+      ['browser', 'safari 17', 10],
+      ['browser', 'in_app', 5],
+      ['browser', null, 25],
+      ['memory', '4', 40],
+      ['memory', '8', 20],
+      ['memory', '2', 5],
+      ['memory', '0.5', 5],
+      ['memory', null, 30],
+      ['screen', '360x800', 40],
+      ['screen', '390x844', 10],
+      ['screen', '1080x1920', 25],
+      ['screen', null, 25],
+      ['reported', 'yes', 75],
+      ['reported', 'no', 25],
+      ['first_reported', '2026-11-18', 0, 0],
+    ])
+    const a = await insightsOn(warehouse).devices(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepInclude(a, { totalPeople: 100, reportedPeople: 75, firstReportedDate: '2026-11-18' })
+    for (const key of ['deviceTypes', 'os', 'osVersions', 'brands', 'models', 'browsers', 'memory', 'screens'] as const) {
+      assert.equal(a[key].reduce((sum, row) => sum + row.people, 0), 100, key)
+      assert.equal(a[key].reduce((sum, row) => sum + row.sessions, 0), 300, key)
+      assert.closeTo(a[key].reduce((sum, row) => sum + row.pct, 0), 100, 0.5, key)
+    }
+    assert.deepEqual(a.deviceTypes.map((d) => [d.label, d.people, d.pct]), [
+      ['Phone', 70, 70],
+      ['Computer (PC or laptop)', 20, 20],
+      ['Tablet', 5, 5],
+      ['Not known', 5, 5],
+    ])
+    assert.deepEqual(a.os.map((d) => d.label), ['Android', 'Windows', 'iOS', 'Linux', 'Other'])
+    assert.deepEqual(a.osVersions.map((d) => d.label), ['Android 13', 'Android 14', 'Windows (version not known)', 'iOS 17', 'Not reported'])
+    assert.deepEqual(a.models.map((d) => [d.label, d.people]), [
+      ['Samsung Galaxy A12 (SM-A125F)', 20],
+      ['Windows computer', 15],
+      ['iPhone (390×844)', 10],
+      ['realme 8 (RMX3085)', 10],
+      ['Samsung Galaxy M31 (sm-m315f)', 10],
+      ['XT9999', 10],
+      ['Not reported', 25],
+    ])
+    assert.deepEqual(a.browsers.map((d) => d.label), ['Chrome 131', 'Safari 17', 'Samsung Internet 27', 'In-app browser', 'Not reported'])
+    assert.deepEqual(a.memory.map((d) => [d.label, d.people]), [
+      ['2 GB or less', 10],
+      ['4 GB', 40],
+      ['8 GB or more', 20],
+      ['Not reported', 30],
+    ])
+    assert.deepEqual(a.screens.map((d) => d.label), ['360×800', '1080×1920', '390×844', 'Not reported'])
+  })
+
+  test('devices: brands sum model people and put iPhones under Apple', async ({ assert }) => {
+    const warehouse = deviceRows([
+      ['device_type', 'phone', 85],
+      ['device_type', 'computer', 15],
+      ['model', 'SM-A125F', 20],
+      ['model', 'sm-m315f', 10],
+      ['model', 'RMX3085', 10],
+      ['model', '~ios|phone|390x844', 6],
+      ['model', '~ios|tablet|820x1180', 4],
+      ['model', '~macos|computer', 5],
+      ['model', '~windows|computer', 10],
+      ['model', 'XT9999', 10],
+      ['model', null, 25],
+      ['reported', 'yes', 75],
+      ['reported', 'no', 25],
+    ])
+    const a = await insightsOn(warehouse).devices(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepEqual(a.brands.map((b) => [b.label, b.people, b.pct]), [
+      ['Samsung', 30, 30],
+      ['Apple', 15, 15],
+      ['realme', 10, 10],
+      ['Other / unknown', 20, 20],
+      ['Not reported', 25, 25],
+    ])
+    assert.include(a.models.map((m) => m.label), 'iPad (820×1180)')
+    assert.lengthOf(warehouse.queries, 1)
+  })
+
+  test('devices: models past 25 fold into Other', async ({ assert }) => {
+    const models = Array.from({ length: 30 }, (_, i): [string, string | null, number] => ['model', `CODE-${String(i).padStart(2, '0')}`, 40 - i])
+    const total = models.reduce((sum, m) => sum + m[2], 0)
+    const warehouse = deviceRows([['device_type', 'phone', total + 7], ...models, ['model', null, 7], ['reported', 'yes', total], ['reported', 'no', 7]])
+    const a = await insightsOn(warehouse).devices(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.lengthOf(a.models, 27)
+    assert.deepEqual(a.models[0], { label: 'CODE-00', people: 40, pct: Math.round((40 / (total + 7)) * 1000) / 10, sessions: 120 })
+    assert.deepEqual(a.models.slice(-2).map((m) => [m.label, m.people]), [
+      ['Other', 15 + 14 + 13 + 12 + 11],
+      ['Not reported', 7],
+    ])
+  })
+
+  test('devices: a period without detail fields shows one Not reported row at 100%', async ({ assert }) => {
+    const warehouse = deviceRows([
+      ['device_type', 'phone', 9],
+      ['device_type', 'computer', 1],
+      ['os', 'android', 9],
+      ['os', 'windows', 1],
+      ['os_version', null, 10],
+      ['model', null, 10],
+      ['browser', null, 10],
+      ['memory', null, 10],
+      ['screen', null, 10],
+      ['reported', 'no', 10],
+      ['first_reported', null, 0, 0],
+    ])
+    const a = await insightsOn(warehouse).devices(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepInclude(a, { totalPeople: 10, reportedPeople: 0, firstReportedDate: null })
+    for (const key of ['osVersions', 'brands', 'models', 'browsers', 'memory', 'screens'] as const) {
+      assert.deepEqual(a[key], [{ label: 'Not reported', people: 10, pct: 100, sessions: 30 }], key)
+    }
+    assert.deepEqual(a.deviceTypes.map((d) => [d.label, d.pct]), [
+      ['Phone', 90],
+      ['Computer (PC or laptop)', 10],
+    ])
+  })
+
+  test('devices: no people gives empty lists and pct 0, not NaN', async ({ assert }) => {
+    const a = await insightsOn(deviceRows([['first_reported', null, 0, 0]])).devices(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepInclude(a, { totalPeople: 0, reportedPeople: 0, firstReportedDate: null })
+    for (const key of ['deviceTypes', 'os', 'osVersions', 'brands', 'models', 'browsers', 'memory', 'screens'] as const) assert.deepEqual(a[key], [], key)
+    assert.notInclude(JSON.stringify(a), 'NaN')
+  })
+
+  test('devices: before the device columns reach BigQuery, the tab says "not ready" instead of failing', async ({ assert }) => {
+    const warehouse = new FakeWarehouse(() => {
+      throw Object.assign(new Error('Unrecognized name: device_model at [12:7]'), { code: 400 })
+    })
+    const a = await insightsOn(warehouse).devices(RANGE)
+    assert.deepInclude(a, { connected: true, ready: false })
+    if (!a.connected || a.ready) return
+    assert.include(a.message, 'analytics:bq-setup --apply')
+  })
+
   test('health: freshness flags anything older than 26 hours', async ({ assert }) => {
     const now = Date.now()
     const warehouse = bq([
@@ -216,7 +422,8 @@ test.group('Product insights: SQL (MUL-152)', () => {
     Q.signupsDailySql(r),
     Q.activationSql(r),
     Q.weeklyTrendSql(r),
-    Q.platformsSql(r),
+    Q.deviceTypesSql(r),
+    Q.devicesSql(r),
     Q.screensSql(r),
     Q.screenUsersSql(r),
     Q.dwellSql(r),
@@ -249,6 +456,18 @@ test.group('Product insights: SQL (MUL-152)', () => {
     assert.include(sql, 'COUNTIF(b.steps_reached > k) AS users')
     assert.include(sql, 'GENERATE_ARRAY(0, 5)')
     assert.include(Q.funnelStepsPrevSql(r, 6), 'WHERE start_date BETWEEN CAST(@prev_from AS DATE) AND CAST(@prev_to AS DATE)')
+  })
+
+  test('devices: each person counts once, under the device they used most (ties: the latest)', ({ assert }) => {
+    for (const sql of [Q.devicesSql(r), Q.deviceTypesSql(r)]) {
+      assert.include(sql, 'FROM `test-project-123.product_analytics.m_sessions`')
+      assert.include(sql, 'WHERE session_date BETWEEN CAST(@from_day AS DATE) AND CAST(@to_day AS DATE)')
+      assert.include(sql, 'QUALIFY ROW_NUMBER() OVER (PARTITION BY person ORDER BY n DESC, last_at DESC) = 1')
+    }
+    const sql = Q.devicesSql(r)
+    // The details: the most used reported set on that device.
+    assert.include(sql, 'WHERE s.reported')
+    for (const d of ['device_type', 'os', 'os_version', 'model', 'browser', 'memory', 'screen', 'reported', 'first_reported']) assert.include(sql, `'${d}'`)
   })
 
   test('the learner drop-off list carries teachers-dashboard ids only', ({ assert }) => {

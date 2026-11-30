@@ -82,7 +82,7 @@ test.group('Insights: product analytics endpoints (MUL-152)', (group) => {
     const owner = await staff(client, EMAILS[0], 'super_admin')
     const support = await staff(client, EMAILS[1], 'support_agent')
     const get = (cookie: string, url: string) => client.get(url).header('origin', ORIGIN).header('cookie', cookie)
-    const pages = ['status', 'overview', 'screens', 'features', 'funnels', 'dropoffs', 'retention', 'health']
+    const pages = ['status', 'overview', 'devices', 'screens', 'features', 'funnels', 'dropoffs', 'retention', 'health']
 
     for (const page of pages) (await get(support, `/api/insights/product/${page}?days=7`)).assertStatus(403)
 

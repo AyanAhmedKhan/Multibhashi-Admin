@@ -4,7 +4,7 @@ import { productInsightsValidator } from '#validators/console'
 
 /**
  * Insights → product analytics (MUL-152): the modelled BigQuery tables behind the Overview,
- * Screens, Features, Funnels, Retention and Health tabs. Behind analytics.read like the other
+ * Devices, Screens, Features, Funnels, Retention and Health tabs. Behind analytics.read like the other
  * Insights pages. Aggregates only; the drop-off learner list (teachers-dashboard ids, linking
  * to the learner page, never contact details) is included only for staff who may also see
  * learners (learners.read).
@@ -21,6 +21,11 @@ export default class ProductInsightsController {
 
   async overview({ request }: HttpContext) {
     return productInsights.overview((await this.input(request)).range)
+  }
+
+  /** People by device type, OS, version, brand, model, browser, memory and screen (design/device-insights). */
+  async devices({ request }: HttpContext) {
+    return productInsights.devices((await this.input(request)).range)
   }
 
   async screens({ request }: HttpContext) {

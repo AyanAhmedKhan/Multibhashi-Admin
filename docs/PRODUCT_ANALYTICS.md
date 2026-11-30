@@ -111,12 +111,12 @@ an IST day; the default is yesterday. The SQL is generated in
 |---|---|---|
 | `m_identity_links` (helper) | anonymous_id | the user an anonymous id was later identified as (latest wins), so pre-login steps join the learner |
 | `m_user_firsts` (helper) | learner | first/last seen, first platform and channel, first feature, first value (tutor class, class joined or quiz started) |
-| `m_sessions` | session × day | start, end, duration, events, screens, entry/exit screen, platform, version |
+| `m_sessions` | session × day | start, end, duration, events, screens, entry/exit screen, platform, version; the device: `device_type` (phone / tablet / computer / unknown) and each device detail's first non-null value in the session |
 | `m_screen_daily` | day × screen | views, people (count and HLL sketch), median dwell and a dwell histogram, exits, top 5 previous/next screens |
 | `m_feature_daily` | day × feature | people (count and HLL), uses, sessions; `_active` = everyone, the adoption denominator |
 | `m_funnel_steps` | funnel × run start day × person | furthest step, when each step was reached, seconds between steps, platform / channel / version of the start |
 | `m_retention_weekly` | cohort week × basis × channel × first feature × week | cohort size and actives; additive, so filters sum |
-| `m_health_daily` | day × kind × name × screen × version × platform | errors, slow API calls, web vitals: count, people, p50/p75/p95, poor |
+| `m_health_daily` | day × kind × name × screen × version × platform × device type × OS × OS version | errors, slow API calls, web vitals and quiz submit failures (kind `failure`): count, people, p50/p75/p95, poor |
 
 **Idempotent per day.** The helpers merge with min/max. Daily tables replace the day's
 partition in one transaction. Funnels rewrite the start days their window still reaches
@@ -150,12 +150,12 @@ Each model row carries `modelled_at`. The Health tab flags a model older than 26
 
 ## 4. Insights pages and the weekly digest (MUL-152)
 
-**Pages.** Insights gains a second group of tabs, "Product analytics": **Overview, Screens,
-Features, Funnels, Retention, Health**. They sit behind the existing `analytics.read`
+**Pages.** Insights gains a second group of tabs, "Product analytics": **Overview, Devices,
+Screens, Features, Funnels, Retention, Health**. They sit behind the existing `analytics.read`
 permission. The MySQL tabs (Users & growth, Screens & content, AI tutor usage, Quizzes, Cost)
 are unchanged.
 
-The API is `GET /api/insights/product/{status,overview,screens,features,funnels,dropoffs,retention,health}`
+The API is `GET /api/insights/product/{status,overview,devices,screens,features,funnels,dropoffs,retention,health}`
 with `?days=7|14|30|90`; periods end yesterday (IST), the last modelled day. The pages read
 only the modelled tables and a few small facts tables, never `events_raw`. Distinct people over a
 range come from merging the daily HLL sketches, and answers are cached for 10 minutes.
@@ -172,6 +172,16 @@ under a step shows where the learners who stopped there came from, by platform, 
 channel. Staff who also hold `learners.read` additionally see the latest 50 learners, linked
 to their console page by `td_user_id`; that needs `identities`. Session replays are not linked:
 Clarity carries no learner id.
+
+**Devices** (design/device-insights) counts people by device type, OS, OS version, brand,
+model, browser, memory and screen. Each person counts once, under their primary device: the
+device type, OS and browser they had the most sessions on (ties: the latest), with the details
+they reported most often there, so every breakdown adds up to everyone. The details arrive
+with the app update; people seen only before it are "Not reported". Model codes are named from
+Google Play's supported devices list (`devices:sync-names`, table `console_device_names`); an
+unknown code shows as it is, under brand "Other / unknown". iPhones and iPads show their screen
+size, because Apple hides the model. The Health tab splits app errors and quiz submit failures by
+device type and OS version.
 
 **Weekly digest.** `analytics:weekly-digest` covers the last full Monday–Sunday IST week against
 the week before:
@@ -197,6 +207,8 @@ shown next to them. They run before the quiz jobs (21:45 and 22:15 UTC).
 0 21 * * *   cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace analytics:export-facts >> /var/log/mb-admin-analytics-facts.log 2>&1
 # 03:00 IST: models
 30 21 * * *  cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace analytics:models >> /var/log/mb-admin-analytics-models.log 2>&1
+# Sunday 04:00 IST: phone model names from Google Play (public list; also run once at deploy)
+30 22 * * 6  cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace devices:sync-names >> /var/log/mb-admin-device-names.log 2>&1
 # Monday 09:00 IST: weekly digest
 30 3 * * 1   cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace analytics:weekly-digest >> /var/log/mb-admin-analytics-digest.log 2>&1
 ```

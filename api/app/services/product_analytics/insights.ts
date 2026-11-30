@@ -4,10 +4,12 @@ import { ACTIVE, DWELL_EDGES, FEATURES, FUNNELS, FUNNEL_BY_KEY } from '#services
 import { publicStatus, readWarehouseConfig, type WarehouseConfig } from '#services/product_analytics/config'
 import { yesterdayIst } from '#services/product_analytics/models'
 import * as Q from '#services/product_analytics/insights_sql'
-import { bigQueryWarehouse, bqMessage, isNotFound, num, numOrNull, refsOf, str, type QueryParams, type Refs, type Warehouse } from '#services/product_analytics/warehouse'
+import { DEVICE_TYPE_LABELS, type DeviceType } from '#services/product_analytics/device_type'
+import { bigQueryWarehouse, bqMessage, isMissingColumn, isNotFound, num, numOrNull, refsOf, str, type QueryParams, type Refs, type Warehouse } from '#services/product_analytics/warehouse'
+import { NOT_REPORTED, UNKNOWN_BRAND, deviceLabel, lookupDeviceNames, type DeviceNames } from '#services/device_names'
 
 /**
- * Insights → product analytics (MUL-152): Overview, Screens, Features, Funnels (with drop-off
+ * Insights → product analytics (MUL-152): Overview, Devices, Screens, Features, Funnels (with drop-off
  * lists), Retention and Health, read from the modelled BigQuery tables and cached for ten
  * minutes (the models change once a night). Without the GCP_ANALYTICS_* settings every page
  * answers { connected: false, missing } and the console says "not connected yet"; before the
@@ -31,11 +33,114 @@ export function change(now: number, before: number): number | null {
 }
 const day = (v: unknown) => (str(v) ?? '').slice(0, 10)
 
+// ------------------------------------------------------------------ devices (design/device-insights)
+
+/** One line of a Devices breakdown: people (each once), their share of everyone, their sessions. */
+export interface DeviceRow {
+  label: string
+  people: number
+  pct: number
+  sessions: number
+}
+
+export interface DevicesData {
+  totalPeople: number
+  /** People whose primary device reported the details (the app update onwards). */
+  reportedPeople: number
+  /** The period's first day with details, YYYY-MM-DD. */
+  firstReportedDate: string | null
+  deviceTypes: DeviceRow[]
+  os: DeviceRow[]
+  osVersions: DeviceRow[]
+  brands: DeviceRow[]
+  models: DeviceRow[]
+  browsers: DeviceRow[]
+  memory: DeviceRow[]
+  screens: DeviceRow[]
+}
+
+export const OS_LABELS: Record<string, string> = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', chromeos: 'ChromeOS', linux: 'Linux', other: 'Other' }
+export const BROWSER_LABELS: Record<string, string> = {
+  chrome: 'Chrome',
+  samsung: 'Samsung Internet',
+  safari: 'Safari',
+  firefox: 'Firefox',
+  edge: 'Edge',
+  opera: 'Opera',
+  in_app: 'In-app browser',
+  other: 'Other browser',
+}
+const osLabel = (os: string | null | undefined) => OS_LABELS[os ?? ''] ?? 'Other'
+const typeLabel = (t: string | null | undefined) => DEVICE_TYPE_LABELS[(t ?? 'unknown') as DeviceType] ?? DEVICE_TYPE_LABELS.unknown
+export const MEMORY_BUCKETS = ['2 GB or less', '4 GB', '8 GB or more']
+const OTHER = 'Other'
+/** Rows kept out of the top N and listed last, in this order. */
+const LAST = [OTHER, UNKNOWN_BRAND, DEVICE_TYPE_LABELS.unknown, NOT_REPORTED]
+const TOP = { models: 25, screens: 10, other: 12 }
+
+/** Memory as browsers report it (0.25 … 8, capped): ≤ 2, 4, and 8 or more. */
+export function memoryBucket(value: string | null) {
+  const gb = value === null ? Number.NaN : Number(value)
+  if (!Number.isFinite(gb)) return NOT_REPORTED
+  return gb <= 2 ? MEMORY_BUCKETS[0] : gb <= 4 ? MEMORY_BUCKETS[1] : MEMORY_BUCKETS[2]
+}
+
+/** A model value of devicesSql: the code (named from Google Play's list), or the shape of a device without one. */
+export function modelLabel(value: string | null, names: DeviceNames) {
+  if (value === null) return NOT_REPORTED
+  if (!value.startsWith('~')) return deviceLabel(value, names)
+  const [os, type, screen] = value.slice(1).split('|')
+  if (os === 'ios') {
+    const kind = type === 'tablet' ? 'iPad' : type === 'phone' ? 'iPhone' : 'iPhone or iPad'
+    return screen && /^\d+x\d+$/.test(screen) ? `${kind} (${screen.replace('x', '×')})` : kind
+  }
+  if (type === 'computer') return `${osLabel(os)} computer`
+  const kind = type === 'phone' || type === 'tablet' ? type : 'device'
+  return `${osLabel(os)} ${kind} (model not reported)`
+}
+
+/** The brand of a model value: the names table's for a code, Apple for iPhones, iPads and Macs. */
+function modelBrand(value: string | null, names: DeviceNames) {
+  if (value === null) return NOT_REPORTED
+  if (value.startsWith('~ios|') || value.startsWith('~macos|')) return 'Apple'
+  if (value.startsWith('~')) return UNKNOWN_BRAND
+  return names.get(value.toLowerCase())?.brand || UNKNOWN_BRAND
+}
+
+/**
+ * Rows with the same label summed; the top N by people (ties by label), the rest folded into
+ * "Other"; "Other", "Other / unknown", "Not known" and "Not reported" last. pct is of everyone.
+ */
+export function foldRows(rows: { label: string; people: number; sessions: number }[], total: number, top: number | null, order?: string[]): DeviceRow[] {
+  const merged = new Map<string, { people: number; sessions: number }>()
+  for (const r of rows) {
+    const m = merged.get(r.label) ?? { people: 0, sessions: 0 }
+    m.people += r.people
+    m.sessions += r.sessions
+    merged.set(r.label, m)
+  }
+  const byPeople = (a: [string, { people: number }], b: [string, { people: number }]) => b[1].people - a[1].people || a[0].localeCompare(b[0])
+  const regular = [...merged].filter(([label]) => !LAST.includes(label))
+  if (order) regular.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
+  else regular.sort(byPeople)
+  const kept = top === null ? regular : regular.slice(0, top)
+  for (const [, v] of top === null ? [] : regular.slice(top)) {
+    const other = merged.get(OTHER) ?? { people: 0, sessions: 0 }
+    merged.set(OTHER, { people: other.people + v.people, sessions: other.sessions + v.sessions })
+  }
+  const last = LAST.filter((label) => merged.has(label)).map((label) => [label, merged.get(label)!] as const)
+  return [...kept, ...last]
+    .filter(([, v]) => v.people > 0)
+    .map(([label, v]) => ({ label, people: v.people, pct: total ? Math.round((v.people / total) * 1000) / 10 : 0, sessions: v.sessions }))
+}
+
 export interface Deps {
   config?: WarehouseConfig
   warehouse?: Warehouse
   /** "Yesterday" for tests. */
   today?: () => string
+  /** Phone model names (console_device_names); a fake in tests. */
+  deviceNames?: (models: (string | null | undefined)[]) => Promise<DeviceNames>
 }
 
 export class ProductInsights {
@@ -86,6 +191,9 @@ export class ProductInsights {
       if (isNotFound(error)) {
         return { connected: true, ready: false, message: 'The product analytics tables are not there yet: run analytics:bq-setup --apply, then analytics:export-facts and analytics:models.' }
       }
+      if (isMissingColumn(error)) {
+        return { connected: true, ready: false, message: 'The tables lack columns this page reads: run analytics:bq-setup --apply, then analytics:models for the days to fill.' }
+      }
       throw new ApiException(502, `BigQuery: ${bqMessage(error)}`, 'BIGQUERY_FAILED')
     }
   }
@@ -107,14 +215,16 @@ export class ProductInsights {
 
   overview(range: Q.DayRange) {
     return this.answer('overview', range, async (run, r) => {
-      const [daily, totals, signups, activation, weekly, weeklySignups, platforms] = await Promise.all([
+      const [daily, totals, signups, activation, weekly, weeklySignups, deviceTypes] = await Promise.all([
         run(Q.activeDailySql(r)),
         run(Q.activeTotalsSql(r)),
         run(Q.signupsDailySql(r)),
         run(Q.activationSql(r)),
         run(Q.weeklyTrendSql(r)),
         run(Q.weeklySignupsSql(r)),
-        run(Q.platformsSql(r)),
+        // m_sessions.device_type arrived with design/device-insights: a dataset without it yet
+        // shows no device list rather than failing the Overview.
+        run(Q.deviceTypesSql(r)).catch((error) => (isMissingColumn(error) ? [] : Promise.reject(error))),
       ])
       const t = totals[0] ?? {}
       const dayNo = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86_400_000)
@@ -162,7 +272,51 @@ export class ProductInsights {
           sessions: num(w.sessions),
           signups: num(weeklySignups.find((s) => day(s.week) === day(w.week))?.signups),
         })),
-        platforms: platforms.map((p) => ({ platform: String(str(p.platform)), people: num(p.people), sessions: num(p.sessions) })),
+        deviceTypes: deviceTypes.map((d) => {
+          const deviceType = str(d.device_type) ?? 'unknown'
+          return { deviceType, label: typeLabel(deviceType), people: num(d.people), sessions: num(d.sessions) }
+        }),
+      }
+    })
+  }
+
+  /**
+   * The Devices tab (design/device-insights §7.6): people by device type, OS, OS version, brand,
+   * model, browser, memory and screen, each person once under their primary device, so every
+   * breakdown adds up to everyone in the period. Model codes are named from Google Play's list.
+   */
+  devices(range: Q.DayRange) {
+    return this.answer<DevicesData>('devices', range, async (run, r) => {
+      const rows = (await run(Q.devicesSql(r))).map((x) => ({ dimension: String(x.dimension), value: str(x.value), people: num(x.people), sessions: num(x.sessions) }))
+      const of = (dimension: string) => rows.filter((x) => x.dimension === dimension)
+      const totalPeople = of('device_type').reduce((sum, x) => sum + x.people, 0)
+      const models = of('model')
+      const codes = models.map((m) => m.value).filter((v): v is string => v !== null && !v.startsWith('~'))
+      const names = codes.length ? await (this.#deps.deviceNames ?? lookupDeviceNames)(codes) : new Map()
+      const fold = (list: { label: string; people: number; sessions: number }[], top: number | null, order?: string[]) => foldRows(list, totalPeople, top, order)
+      const labelled = (dimension: string, label: (value: string | null) => string) => of(dimension).map((x) => ({ label: label(x.value), people: x.people, sessions: x.sessions }))
+      const version = (value: string | null) => {
+        if (value === null) return NOT_REPORTED
+        const [os, major] = value.split(' ')
+        return major && major !== '?' ? `${osLabel(os)} ${major}` : `${osLabel(os)} (version not known)`
+      }
+      const browser = (value: string | null) => {
+        if (value === null) return NOT_REPORTED
+        const [name, major] = value.split(' ')
+        return [BROWSER_LABELS[name] ?? BROWSER_LABELS.other, major].filter(Boolean).join(' ')
+      }
+      return {
+        totalPeople,
+        reportedPeople: of('reported').find((x) => x.value === 'yes')?.people ?? 0,
+        firstReportedDate: of('first_reported')[0]?.value?.slice(0, 10) ?? null,
+        deviceTypes: fold(labelled('device_type', typeLabel), null),
+        os: fold(labelled('os', osLabel), TOP.other),
+        osVersions: fold(labelled('os_version', version), TOP.other),
+        brands: fold(models.map((m) => ({ label: modelBrand(m.value, names), people: m.people, sessions: m.sessions })), TOP.other),
+        models: fold(models.map((m) => ({ label: modelLabel(m.value, names), people: m.people, sessions: m.sessions })), TOP.models),
+        browsers: fold(labelled('browser', browser), TOP.other),
+        memory: fold(labelled('memory', memoryBucket), null, MEMORY_BUCKETS),
+        screens: fold(labelled('screen', (v) => (v === null ? NOT_REPORTED : v.replace('x', '×'))), TOP.screens),
       }
     })
   }
