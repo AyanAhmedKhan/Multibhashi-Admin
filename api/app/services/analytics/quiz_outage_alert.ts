@@ -1,18 +1,22 @@
 import db from '@adonisjs/lucid/services/db'
-import env from '#start/env'
 import quizAnalytics from '#services/analytics/quiz_analytics'
+import type { AnswerRow } from '#services/analytics/quiz_analytics'
 import auditService from '#services/audit_service'
+import { postNtfy } from '#services/analytics/ntfy'
 
 /**
  * A marking outage, caught while it happens (the quiz plan: "more we can do", item 2). Ten
  * outages between 10 Oct and 25 Nov 2026 marked 22-82 % of answers as failed and were only
  * found days later. Every 10 minutes this reads the Speaking and Writing answers saved in the
- * last 30 minutes; when marking failed on at least 15 % of the non-empty ones (and there are
- * enough answers to tell), it posts to ntfy. One alert per outage: nothing more is sent until
- * a run finds the failure rate back under half the threshold, which posts "recovered".
+ * last 30 minutes (by the server's created_at, never the phone's clock); when marking failed on
+ * at least 15 % of them (and there are enough answers to tell), it posts to ntfy. One alert per
+ * outage: nothing more is sent until a run finds the failure rate back under half the
+ * threshold, which posts "recovered". An outage still open after 6 hours lapses (traffic can
+ * fall too low to ever show recovery, after school), so a later outage, or one still going,
+ * alerts again.
  */
 
-export const OUTAGE_ALERT = { windowMin: 30, minAnswers: 50, failedShare: 0.15 }
+export const OUTAGE_ALERT = { windowMin: 30, minAnswers: 50, failedShare: 0.15, openMaxHours: 6 }
 const AUDIT_ACTION = 'analytics.quiz_outage.alerted'
 
 export interface WindowCounts {
@@ -33,6 +37,29 @@ export function outageTransition(
   return null
 }
 
+/** Whether the latest alert row is an outage still open at `now` (younger than openMaxHours). Pure. */
+export function outageOpen(
+  last: { targetId: string | null; createdMs: number | null } | null,
+  now: number,
+  opts = OUTAGE_ALERT
+) {
+  if (!last || !last.targetId || !last.targetId.startsWith('outage:')) return false
+  if (last.createdMs === null || !Number.isFinite(last.createdMs)) return false
+  return now - last.createdMs < opts.openMaxHours * 3_600_000
+}
+
+/** Answers that count: any with words, and any whose marking failed (even with none). Pure. */
+export function windowCounts(rows: Pick<AnswerRow, 'words' | 'failed'>[]): WindowCounts {
+  let answers = 0
+  let failed = 0
+  for (const a of rows) {
+    if (!(a.words > 0) && !a.failed) continue
+    answers++
+    if (a.failed) failed++
+  }
+  return { answers, failed }
+}
+
 export function outageText(kind: 'outage' | 'recovered', c: WindowCounts, windowMin: number) {
   const pct = c.answers ? Math.round((c.failed / c.answers) * 100) : 0
   if (kind === 'outage') {
@@ -51,51 +78,51 @@ export function outageText(kind: 'outage' | 'recovered', c: WindowCounts, window
   }
 }
 
+const toMs = (value: unknown): number | null => {
+  if (value instanceof Date) return value.getTime()
+  if (typeof value === 'string' || typeof value === 'number') {
+    const ms = new Date(value).getTime()
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
+}
+
 class QuizOutageAlert {
-  /** Whether the last alert recorded is an open outage (no "recovered" after it). */
-  async isOpen() {
-    const last = (await db
+  async lastAlert() {
+    const row = (await db
       .from('console_audit_logs')
       .where('action', AUDIT_ACTION)
       .where('target_type', 'quiz_outage')
       .orderBy('id', 'desc')
-      .first()) as { target_id?: string } | undefined
-    return !!last && String(last.target_id ?? '').startsWith('outage:')
+      .select('target_id', 'created_at')
+      .first()) as { target_id?: unknown; created_at?: unknown } | null | undefined
+    if (!row) return null
+    return {
+      targetId: typeof row.target_id === 'string' ? row.target_id : null,
+      createdMs: toMs(row.created_at),
+    }
   }
 
   async counts(sinceMs: number): Promise<WindowCounts> {
     const { rows } = await quizAnalytics.answersSince(sinceMs)
-    let answers = 0
-    let failed = 0
-    for (const a of rows) {
-      if ((a.endMs ?? a.startMs ?? 0) < sinceMs || a.words <= 0) continue
-      answers++
-      if (a.failed) failed++
-    }
-    return { answers, failed }
-  }
-
-  async notify(title: string, body: string, priority: string) {
-    const topic = env.get('QUIZ_ALERT_NTFY_TOPIC')
-    if (!topic) return false
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
-      method: 'POST',
-      headers: { Title: title, Priority: priority, Tags: 'rotating_light' },
-      body,
-      signal: AbortSignal.timeout(10_000),
-    })
-    if (!res.ok) throw new Error(`ntfy answered ${res.status}`)
-    return true
+    return windowCounts(rows)
   }
 
   async run({ dryRun = false, now = Date.now() }: { dryRun?: boolean; now?: number } = {}) {
     const sinceMs = now - OUTAGE_ALERT.windowMin * 60_000
-    const [c, open] = await Promise.all([this.counts(sinceMs), this.isOpen()])
+    const [c, last] = await Promise.all([this.counts(sinceMs), this.lastAlert()])
+    const open = outageOpen(last, now)
     const kind = outageTransition(c, open)
     let delivered = false
     if (kind && !dryRun) {
       const text = outageText(kind, c, OUTAGE_ALERT.windowMin)
-      delivered = await this.notify(text.title, text.body, kind === 'outage' ? 'urgent' : 'default')
+      // ntfy first: when it fails the run throws before anything is recorded, and the next run tries again
+      delivered = await postNtfy({
+        title: text.title,
+        message: text.body,
+        priority: kind === 'outage' ? 5 : 3,
+        tags: [kind === 'outage' ? 'rotating_light' : 'white_check_mark'],
+      })
       await auditService.record({
         actorEmail: 'quiz:outage-alert',
         action: AUDIT_ACTION,

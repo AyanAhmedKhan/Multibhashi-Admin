@@ -202,7 +202,12 @@ is a new `DEFINITION_VERSION`, stored beside the old rows.
   rule as the outage-day metric). With at least 50 answers and 15% or more failed it posts an
   urgent ntfy alert; it says nothing more until a run finds under 7.5% failed, which posts
   "recovered". Both are recorded in the audit log (`analytics.quiz_outage.alerted`, target
-  `outage:<time>` or `recovered:<time>`); the latest one says whether an outage is open.
+  `outage:<time>` or `recovered:<time>`); the latest one says whether an outage is open. An
+  outage still open after 6 hours lapses (after school there are too few answers to show
+  recovery), so a later outage, or one still going, alerts again. The window is the answers'
+  server `created_at`, not the phone's clock; failed answers with no words count too.
+- Both alerts publish to ntfy as JSON (`services/analytics/ntfy.ts`). A `Title` header with "₹"
+  made Node's fetch refuse the spend alert before sending it.
 - `GET /api/insights/quiz-metrics` (status + catalog) and `/api/insights/quiz-metrics/series`
   (one metric's rows for a segment and window); cost metrics need `analytics.cost.read`.
 

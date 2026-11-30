@@ -3,6 +3,7 @@ import env from '#start/env'
 import { DAY_MS, istDayLabel, istDayOf, istDayStart } from '#helpers/ist'
 import quizAnalytics from '#services/analytics/quiz_analytics'
 import auditService from '#services/audit_service'
+import { postNtfy } from '#services/analytics/ntfy'
 
 /**
  * Hourly guard on quiz AI spend (the quiz plan, step A: a daily alert at ₹3,500, about 1.5×
@@ -50,21 +51,45 @@ export function projectDay(totalSoFar: number, msIntoDay: number) {
 export type AlertKind = 'spent' | 'on_course'
 
 /** Which alerts are due, given what was already sent today. Pure. */
-export function dueAlerts(opts: { totalInr: number; projectedInr: number | null; thresholdInr: number; sent: Set<AlertKind> }): AlertKind[] {
+export function dueAlerts(opts: {
+  totalInr: number
+  projectedInr: number | null
+  thresholdInr: number
+  sent: Set<AlertKind>
+}): AlertKind[] {
   const due: AlertKind[] = []
   if (opts.totalInr >= opts.thresholdInr && !opts.sent.has('spent')) due.push('spent')
-  else if (opts.totalInr < opts.thresholdInr && opts.projectedInr !== null && opts.projectedInr >= opts.thresholdInr && !opts.sent.has('on_course') && !opts.sent.has('spent'))
+  else if (
+    opts.totalInr < opts.thresholdInr &&
+    opts.projectedInr !== null &&
+    opts.projectedInr >= opts.thresholdInr &&
+    !opts.sent.has('on_course') &&
+    !opts.sent.has('spent')
+  )
     due.push('on_course')
   return due
 }
 
 const inr = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`
 
-export function alertText(kind: AlertKind, s: { totalInr: number; projectedInr: number | null; thresholdInr: number; sqAnswers: number; markedAnswers: number; day: string }) {
-  const head = kind === 'spent' ? `Quiz AI spend passed ${inr(s.thresholdInr)} today` : `Quiz AI spend is on course for ${inr(s.projectedInr ?? 0)} today`
+export function alertText(
+  kind: AlertKind,
+  s: {
+    totalInr: number
+    projectedInr: number | null
+    thresholdInr: number
+    sqAnswers: number
+    markedAnswers: number
+    day: string
+  }
+) {
+  const head =
+    kind === 'spent'
+      ? `Quiz AI spend passed ${inr(s.thresholdInr)} today`
+      : `Quiz AI spend is on course for ${inr(s.projectedInr ?? 0)} today`
   const body = [
     `${s.day} (IST), estimated so far: ${inr(s.totalInr)} from ${s.sqAnswers.toLocaleString('en-IN')} Speaking answers and ${s.markedAnswers.toLocaleString('en-IN')} marked answers.`,
-    'Estimated from today\'s answers × the last week\'s settled ₹ per answer; the bills arrive tomorrow.',
+    "Estimated from today's answers × the last week's settled ₹ per answer; the bills arrive tomorrow.",
     'Look for a bulk assignment or unusual traffic in Admin → Insights → Quizzes.',
   ].join('\n')
   return { title: head, body }
@@ -89,7 +114,10 @@ class QuizSpendAlert {
       const den = r.reduce((s, x) => s + Number(x.den ?? 0), 0)
       return den > 0 ? num / den : null
     }
-    return { speechPerSq: rate('cost_speech_per_sq_inr'), markingPerMarked: rate('cost_marking_per_answer_inr') }
+    return {
+      speechPerSq: rate('cost_speech_per_sq_inr'),
+      markingPerMarked: rate('cost_marking_per_answer_inr'),
+    }
   }
 
   /** Today's Speaking answers and non-empty (marked) Speaking + Writing answers so far. */
@@ -116,30 +144,35 @@ class QuizSpendAlert {
     return new Set(rows.map((r) => r.target_id.split(':')[1] as AlertKind))
   }
 
-  async notify(title: string, body: string) {
-    const topic = env.get('QUIZ_ALERT_NTFY_TOPIC')
-    if (!topic) return false
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
-      method: 'POST',
-      headers: { 'Title': title, 'Priority': 'high', 'Tags': 'moneybag' },
-      body,
-      signal: AbortSignal.timeout(10_000),
-    })
-    if (!res.ok) throw new Error(`ntfy answered ${res.status}`)
-    return true
+  notify(title: string, body: string) {
+    return postNtfy({ title, message: body, priority: 4, tags: ['moneybag'] })
   }
 
-  async run({ dryRun = false, thresholdInr, now = Date.now() }: { dryRun?: boolean; thresholdInr?: number; now?: number } = {}) {
+  async run({
+    dryRun = false,
+    thresholdInr,
+    now = Date.now(),
+  }: { dryRun?: boolean; thresholdInr?: number; now?: number } = {}) {
     const day = istDayOf(now)
     const label = istDayLabel(day)
     const threshold = thresholdInr ?? env.get('QUIZ_SPEND_ALERT_INR') ?? DEFAULT_THRESHOLD_INR
-    const [counts, rates, sent] = await Promise.all([this.todaysAnswers(day), this.recentRates(label), this.sentToday(label)])
+    const [counts, rates, sent] = await Promise.all([
+      this.todaysAnswers(day),
+      this.recentRates(label),
+      this.sentToday(label),
+    ])
     const spend = estimateSpend({ ...counts, ...rates })
     const projectedInr = projectDay(spend.totalInr, now - istDayStart(day))
     const due = dueAlerts({ totalInr: spend.totalInr, projectedInr, thresholdInr: threshold, sent })
     const delivered: AlertKind[] = []
     for (const kind of due) {
-      const text = alertText(kind, { totalInr: spend.totalInr, projectedInr, thresholdInr: threshold, ...counts, day: label })
+      const text = alertText(kind, {
+        totalInr: spend.totalInr,
+        projectedInr,
+        thresholdInr: threshold,
+        ...counts,
+        day: label,
+      })
       if (dryRun) continue
       const ok = await this.notify(text.title, text.body)
       await auditService.record({
@@ -147,11 +180,25 @@ class QuizSpendAlert {
         action: AUDIT_ACTION,
         targetType: 'quiz_spend',
         targetId: `${label}:${kind}`,
-        metadata: { totalInr: Math.round(spend.totalInr), projectedInr: projectedInr === null ? null : Math.round(projectedInr), thresholdInr: threshold, channel: ok ? 'ntfy' : 'none' },
+        metadata: {
+          totalInr: Math.round(spend.totalInr),
+          projectedInr: projectedInr === null ? null : Math.round(projectedInr),
+          thresholdInr: threshold,
+          channel: ok ? 'ntfy' : 'none',
+        },
       })
       delivered.push(kind)
     }
-    return { day: label, thresholdInr: threshold, ...counts, ...spend, projectedInr, due, delivered, dryRun }
+    return {
+      day: label,
+      thresholdInr: threshold,
+      ...counts,
+      ...spend,
+      projectedInr,
+      due,
+      delivered,
+      dryRun,
+    }
   }
 }
 
