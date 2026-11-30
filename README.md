@@ -108,5 +108,10 @@ erase). The demo/dev commands and the test suite refuse to run against a non-loc
   then from the host's crontab:
   `5 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:spend-alert >> /var/log/mb-admin-quiz-spend.log 2>&1`
   `node ace quiz:spend-alert --dry-run` prints the estimate without sending.
+- Quiz marking-outage alert: every 10 minutes, reads the Speaking and Writing answers saved in the
+  last 30 minutes and posts to ntfy (same topic) once when marking failed on 15% or more of at
+  least 50 of them, and once more when it falls back under 7.5%. From the host's crontab:
+  `*/10 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:outage-alert >> /var/log/mb-admin-quiz-outage.log 2>&1`
+  `node ace quiz:outage-alert --dry-run` prints the last 30 minutes' counts without sending.
 - `console:dev-schema` and `console:seed-demo` refuse to run unless `NODE_ENV=development`
   and the database is on localhost.

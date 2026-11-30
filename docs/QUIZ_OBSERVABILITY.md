@@ -196,6 +196,13 @@ is a new `DEFINITION_VERSION`, stored beside the old rows.
   `QUIZ_SPEND_ALERT_INR` (₹3,500 by default, about 1.5× late-November spend), or once when the
   day's projection does after 10:00 IST. Each alert is recorded in the audit log
   (`analytics.quiz_spend.alerted`), which is also how it knows it has already been sent.
+- Every 10 minutes: `node ace quiz:outage-alert`. Ten marking outages between 10 Oct and 25 Nov
+  failed 22-82% of a day's answers and were found days later. This counts the non-empty Speaking
+  and Writing answers saved in the last 30 minutes and the ones not marked (the same `failed`
+  rule as the outage-day metric). With at least 50 answers and 15% or more failed it posts an
+  urgent ntfy alert; it says nothing more until a run finds under 7.5% failed, which posts
+  "recovered". Both are recorded in the audit log (`analytics.quiz_outage.alerted`, target
+  `outage:<time>` or `recovered:<time>`); the latest one says whether an outage is open.
 - `GET /api/insights/quiz-metrics` (status + catalog) and `/api/insights/quiz-metrics/series`
   (one metric's rows for a segment and window); cost metrics need `analytics.cost.read`.
 

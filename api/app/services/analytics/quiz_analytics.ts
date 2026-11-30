@@ -280,6 +280,11 @@ class QuizAnalytics {
     return this.loadAnswers(new Date(istDayStart(fromDay) - DAY_MS), new Date(istDayStart(toDay) + DAY_MS))
   }
 
+  /** Answers saved since `sinceMs` (by created_at), for the outage alert's short window. Not cached. */
+  answersSince(sinceMs: number) {
+    return this.loadAnswers(new Date(sinceMs), null)
+  }
+
   private async loadAnswers(since: Date, until: Date | null): Promise<{ rows: AnswerRow[]; sources: AnswerSource[] }> {
     const schema = await this.schema()
     const out: AnswerRow[] = []
