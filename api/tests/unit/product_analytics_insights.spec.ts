@@ -413,6 +413,44 @@ test.group('Product insights: pages (MUL-152)', () => {
     ])
     assert.deepInclude(a.vitals[0], { name: 'LCP', p75: 2512, poorShare: 12.5 })
   })
+
+  test('health: app errors and quiz submit failures split by device type and OS version', async ({ assert }) => {
+    const warehouse = bq([
+      [
+        "kind = 'failure'",
+        [
+          { device_type: 'phone', os: 'android', os_version: '13', events: 40, users: 12 },
+          { device_type: 'phone', os: 'android', os_version: null, events: 25, users: 9 },
+          { device_type: 'computer', os: 'windows', os_version: '11', events: 3, users: 1 },
+        ],
+      ],
+      ["kind = 'error' AND event_date BETWEEN CAST(@from_day AS DATE) AND CAST(@to_day AS DATE) GROUP BY device_type", [{ device_type: 'tablet', os: 'ios', os_version: '17', events: 5, users: 2 }]],
+    ])
+    const a = await insightsOn(warehouse).health(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepEqual(a.failuresByDevice, [
+      { deviceType: 'phone', os: 'android', osVersion: '13', label: 'Android 13', events: 40, users: 12 },
+      { deviceType: 'phone', os: 'android', osVersion: null, label: 'Android (version not known)', events: 25, users: 9 },
+      { deviceType: 'computer', os: 'windows', osVersion: '11', label: 'Windows 11', events: 3, users: 1 },
+    ])
+    assert.deepEqual(a.errorsByDevice, [{ deviceType: 'tablet', os: 'ios', osVersion: '17', label: 'iOS 17', events: 5, users: 2 }])
+    const sql = warehouse.sql.find((q) => q.includes("kind = 'failure'"))!
+    // The top 15 of each device type, so the page's device-type filter has rows for each.
+    assert.include(sql, 'QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY SUM(events) DESC, os, os_version) <= 15')
+  })
+
+  test('health: before m_health_daily has the device columns, the device splits are empty and the rest still loads', async ({ assert }) => {
+    const warehouse = new FakeWarehouse((sql) => {
+      if (sql.includes('os_version')) throw Object.assign(new Error('Unrecognized name: os_version at [1:30]'), { code: 400 })
+      if (sql.includes("kind = 'web_vital'") && sql.includes("name = 'LCP'") === false) return [{ name: 'LCP', events: 4, p75: 2000, poor_share: 0 }]
+      return []
+    })
+    const a = await insightsOn(warehouse).health(RANGE)
+    if (!a.connected || !a.ready) throw new Error('not ready')
+    assert.deepEqual(a.failuresByDevice, [])
+    assert.deepEqual(a.errorsByDevice, [])
+    assert.lengthOf(a.vitals, 1)
+  })
 })
 
 test.group('Product insights: SQL (MUL-152)', () => {

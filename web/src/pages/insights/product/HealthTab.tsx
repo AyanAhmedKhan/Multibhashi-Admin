@@ -1,9 +1,56 @@
+import { useState } from 'react'
 import { fmtAgo, fmtDay, fmtInt } from '../../../lib/format'
-import { Badge, Card, Stat, Table, Td } from '../../../components/ui'
+import { Badge, Card, Select, Stat, Table, Td } from '../../../components/ui'
 import { Bars, ChartCard } from '../../../components/charts'
 import { RankList } from '../../OverviewPage'
 import { ProductGate, pct, useProduct } from './ProductGate'
-import type { Health } from './types'
+import type { Health, HealthByDevice } from './types'
+
+const DEVICE_TYPES: { value: string; label: string }[] = [
+  { value: '', label: 'All devices' },
+  { value: 'phone', label: 'Phones' },
+  { value: 'tablet', label: 'Tablets' },
+  { value: 'computer', label: 'Computers' },
+  { value: 'unknown', label: 'Not known' },
+]
+const TYPE_LABEL: Record<string, string> = { phone: 'Phone', tablet: 'Tablet', computer: 'Computer', unknown: 'Not known' }
+
+/** Errors or failures by device type and OS version, filtered to one device type. */
+function ByDevice({ title, description, rows, unit }: { title: string; description: string; rows: HealthByDevice[]; unit: string }) {
+  const [type, setType] = useState('')
+  const shown = rows.filter((r) => !type || r.deviceType === type).slice(0, 15)
+  return (
+    <Card
+      title={title}
+      padded={false}
+      description={description}
+      actions={
+        <Select aria-label={`${title}: device type`} className="w-36" value={type} onChange={(e) => setType(e.target.value)}>
+          {DEVICE_TYPES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </Select>
+      }
+    >
+      {shown.length ? (
+        <Table head={['Device', 'OS version', unit, '≈ People']}>
+          {shown.map((r, i) => (
+            <tr key={i} className="border-b">
+              <Td className="font-medium">{TYPE_LABEL[r.deviceType] ?? r.deviceType}</Td>
+              <Td>{r.label}</Td>
+              <Td className="tabular">{fmtInt(r.events)}</Td>
+              <Td className="tabular">{fmtInt(r.users)}</Td>
+            </tr>
+          ))}
+        </Table>
+      ) : (
+        <p className="px-5 py-4 text-sm text-muted-foreground">Nothing in this period.</p>
+      )}
+    </Card>
+  )
+}
 
 const SOURCE_LABEL: Record<string, string> = {
   events_raw: 'Events arriving (collector)',
@@ -81,6 +128,21 @@ export function HealthTab({ days }: { days: number }) {
                 ))}
               </Table>
             </Card>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <ByDevice
+              title="Quiz submit failures by device"
+              description="quiz_submit_failed, by device type and OS version. Learners who opted out of analytics don’t send it. People are summed per day (≈)."
+              rows={d.failuresByDevice}
+              unit="Failures"
+            />
+            <ByDevice
+              title="App errors by device"
+              description="app_error, by device type and OS version (opted-out learners included). People are summed per day (≈)."
+              rows={d.errorsByDevice}
+              unit="Errors"
+            />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">

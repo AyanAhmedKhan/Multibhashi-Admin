@@ -402,6 +402,13 @@ FROM ${r.t('m_retention_weekly')} WHERE week_offset = 0 AND cohort_week >= DATE_
 
 const HEALTH = (r: Refs, kind: string) => `FROM ${r.t('m_health_daily')} WHERE kind = '${kind}' AND event_date BETWEEN ${FROM} AND ${TO}`
 
+/**
+ * One health kind by device type, OS and OS version (design/device-insights): the top 15 of each
+ * device type, so the page can filter by type. users is summed over days and screens (≈ people).
+ */
+const healthByDevice = (r: Refs, kind: string) =>
+  `SELECT device_type, os, os_version, SUM(events) AS events, SUM(users) AS users ${HEALTH(r, kind)} GROUP BY device_type, os, os_version QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY SUM(events) DESC, os, os_version) <= 15 ORDER BY events DESC`
+
 export function healthSql(r: Refs) {
   return {
     errorsDaily: `SELECT event_date AS day, SUM(events) AS events ${HEALTH(r, 'error')} GROUP BY day ORDER BY day`,
@@ -411,6 +418,9 @@ export function healthSql(r: Refs) {
     // Daily percentiles can't be merged exactly: weighted by each day's count, labelled "≈".
     slowApis: `SELECT name AS endpoint, SUM(events) AS events, SAFE_DIVIDE(SUM(p50 * events), SUM(IF(p50 IS NULL, 0, events))) AS p50, SAFE_DIVIDE(SUM(p95 * events), SUM(IF(p95 IS NULL, 0, events))) AS p95 ${HEALTH(r, 'api_slow')} GROUP BY endpoint ORDER BY events DESC LIMIT 15`,
     vitals: `SELECT name, SUM(events) AS events, SAFE_DIVIDE(SUM(p75 * events), SUM(IF(p75 IS NULL, 0, events))) AS p75, SAFE_DIVIDE(SUM(poor), SUM(events)) AS poor_share ${HEALTH(r, 'web_vital')} GROUP BY name ORDER BY name`,
+    errorsByDevice: healthByDevice(r, 'error'),
+    // quiz_submit_failed (kind 'failure', named by the event).
+    failuresByDevice: healthByDevice(r, 'failure'),
     slowScreens: `SELECT screen, app_version, SUM(events) AS events, SAFE_DIVIDE(SUM(p75 * events), SUM(IF(p75 IS NULL, 0, events))) AS p75, SAFE_DIVIDE(SUM(poor), SUM(events)) AS poor_share ${HEALTH(r, 'web_vital')} AND name = 'LCP' GROUP BY screen, app_version HAVING events >= 5 ORDER BY p75 DESC LIMIT 15`,
   }
 }

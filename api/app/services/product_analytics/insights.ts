@@ -519,7 +519,9 @@ export class ProductInsights {
   health(range: Q.DayRange) {
     return this.answer('health', range, async (run, r) => {
       const q = Q.healthSql(r)
-      const [errorsDaily, errorsByType, errorsByScreen, errorsByVersion, slowApis, vitals, slowScreens, freshness] = await Promise.all([
+      // m_health_daily's device columns arrived with design/device-insights: without them the splits are empty.
+      const byDevice = (sql: string) => run(sql).catch((error) => (isMissingColumn(error) ? [] : Promise.reject(error)))
+      const [errorsDaily, errorsByType, errorsByScreen, errorsByVersion, slowApis, vitals, slowScreens, freshness, errorsByDevice, failuresByDevice] = await Promise.all([
         run(q.errorsDaily),
         run(q.errorsByType),
         run(q.errorsByScreen),
@@ -528,7 +530,22 @@ export class ProductInsights {
         run(q.vitals),
         run(q.slowScreens),
         run(Q.freshnessSql(r)),
+        byDevice(q.errorsByDevice),
+        byDevice(q.failuresByDevice),
       ])
+      const device = (rows: Record<string, unknown>[]) =>
+        rows.map((x) => {
+          const os = str(x.os)
+          const osVersion = str(x.os_version)
+          return {
+            deviceType: str(x.device_type) ?? 'unknown',
+            os,
+            osVersion,
+            label: osVersion ? `${osLabel(os)} ${osVersion}` : `${osLabel(os)} (version not known)`,
+            events: num(x.events),
+            users: num(x.users),
+          }
+        })
       const now = Date.now()
       const round = (v: unknown, digits = 0) => {
         const n = numOrNull(v)
@@ -542,6 +559,8 @@ export class ProductInsights {
         slowApis: slowApis.map((a) => ({ endpoint: String(a.endpoint), events: num(a.events), p50: round(a.p50), p95: round(a.p95) })),
         vitals: vitals.map((v) => ({ name: String(v.name), events: num(v.events), p75: round(v.p75, v.name === 'CLS' ? 3 : 0), poorShare: round(num(v.poor_share) * 100, 1) })),
         slowScreens: slowScreens.map((s) => ({ screen: String(s.screen), appVersion: String(s.app_version), events: num(s.events), p75: round(s.p75), poorShare: round(num(s.poor_share) * 100, 1) })),
+        errorsByDevice: device(errorsByDevice),
+        failuresByDevice: device(failuresByDevice),
         freshness: freshness.map((row) => {
           const at = str(row.last_at)
           const hours = at ? Math.round(((now - Date.parse(at)) / 3_600_000) * 10) / 10 : null
