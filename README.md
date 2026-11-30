@@ -102,5 +102,21 @@ erase). The demo/dev commands and the test suite refuse to run against a non-loc
   `15 22 * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:daily-metrics >> /var/log/mb-admin-quiz-metrics.log 2>&1`
   (03:45 IST).
   Settled days are frozen and never rewritten; `--force` exists only for a definition bug fix.
+- Quiz spend alert: hourly, estimates today's quiz AI spend from today's answers × the last week's
+  settled ₹ per answer and posts to ntfy once when it passes `QUIZ_SPEND_ALERT_INR` (default 3500),
+  or is on course to after 10:00 IST. Set `QUIZ_ALERT_NTFY_TOPIC` (the topic the other alerts use),
+  then from the host's crontab:
+  `5 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:spend-alert >> /var/log/mb-admin-quiz-spend.log 2>&1`
+  `node ace quiz:spend-alert --dry-run` prints the estimate without sending.
+- Quiz marking-outage alert: every 10 minutes, reads the Speaking and Writing answers saved in the
+  last 30 minutes and posts to ntfy (same topic) once when marking failed on 15% or more of at
+  least 50 of them, and once more when it falls back under 7.5% (an outage still open after 6 hours
+  lapses, so the next one alerts again). Alerts are published as JSON, so ₹ and other text are safe.
+  From the host's crontab:
+  `*/10 * * * * cd /opt/multibhashi-admin && docker compose -p multibhashi-admin -f deploy/docker-compose.yml exec -T admin-api node ace quiz:outage-alert >> /var/log/mb-admin-quiz-outage.log 2>&1`
+  `node ace quiz:outage-alert --dry-run` prints the last 30 minutes' counts without sending.
+- Both alerts hold a MySQL named lock while they run (an overlapping run sends nothing) and record an
+  alert in the audit log only once ntfy has it: with `QUIZ_ALERT_NTFY_TOPIC` unset nothing is sent or
+  recorded, and the command says what was due.
 - `console:dev-schema` and `console:seed-demo` refuse to run unless `NODE_ENV=development`
   and the database is on localhost.

@@ -190,6 +190,24 @@ is a new `DEFINITION_VERSION`, stored beside the old rows.
 - Once after deploying: `node ace quiz:seed-releases`, then `node ace quiz:daily-metrics --backfill`
   (2026-09-01 → today, 4 days at a time; off-peak, it reads the live answer tables).
 - Daily at 03:45 IST, after the provider sync: `node ace quiz:daily-metrics` (the last 7 days).
+- Hourly: `node ace quiz:spend-alert`. The bills arrive a day late, so it estimates today's spend
+  from today's Speaking and marked answers × the last 7 settled days' ₹ per answer (days with at
+  least 200 answers). It posts to ntfy (`QUIZ_ALERT_NTFY_TOPIC`) once when the estimate passes
+  `QUIZ_SPEND_ALERT_INR` (₹3,500 by default, about 1.5× late-November spend), or once when the
+  day's projection does after 10:00 IST. Each alert is recorded in the audit log
+  (`analytics.quiz_spend.alerted`), which is also how it knows it has already been sent.
+- Every 10 minutes: `node ace quiz:outage-alert`. Ten marking outages between 10 Oct and 25 Nov
+  failed 22-82% of a day's answers and were found days later. This counts the non-empty Speaking
+  and Writing answers saved in the last 30 minutes and the ones not marked (the same `failed`
+  rule as the outage-day metric). With at least 50 answers and 15% or more failed it posts an
+  urgent ntfy alert; it says nothing more until a run finds under 7.5% failed, which posts
+  "recovered". Both are recorded in the audit log (`analytics.quiz_outage.alerted`, target
+  `outage:<time>` or `recovered:<time>`); the latest one says whether an outage is open. An
+  outage still open after 6 hours lapses (after school there are too few answers to show
+  recovery), so a later outage, or one still going, alerts again. The window is the answers'
+  server `created_at`, not the phone's clock; failed answers with no words count too.
+- Both alerts publish to ntfy as JSON (`services/analytics/ntfy.ts`). A `Title` header with "₹"
+  made Node's fetch refuse the spend alert before sending it.
 - `GET /api/insights/quiz-metrics` (status + catalog) and `/api/insights/quiz-metrics/series`
   (one metric's rows for a segment and window); cost metrics need `analytics.cost.read`.
 
