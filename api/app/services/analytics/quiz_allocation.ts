@@ -22,6 +22,8 @@ export interface AnswerFacts {
   attempts: number
   /** Seconds recorded in the app (quiz_record_stopped), when the event exists. */
   recordedSeconds: number | null
+  /** Not marked by the server (quiz step A: blank or refused by its free checks): no marking call ran. */
+  notMarked?: boolean
 }
 
 /** Speech-to-text: Google bills each request rounded up to the second (price page, 29 Oct 2026). */
@@ -74,9 +76,9 @@ export function billedSpeechSeconds(a: Pick<AnswerFacts, 'type' | 'words' | 'rec
   return { seconds: Math.ceil(clamped - 1e-9), from: recorded ? ('recording' as const) : ('words' as const) }
 }
 
-/** Estimated marking calls and tokens for one answer. An empty answer isn't marked. */
-export function markingTokens(a: Pick<AnswerFacts, 'path' | 'words' | 'sentences' | 'attempts'>) {
-  if (a.words <= 0) return { calls: 0, input: 0, output: 0 }
+/** Estimated marking calls and tokens for one answer. An empty or not-marked answer isn't marked. */
+export function markingTokens(a: Pick<AnswerFacts, 'path' | 'words' | 'sentences' | 'attempts' | 'notMarked'>) {
+  if (a.words <= 0 || a.notMarked) return { calls: 0, input: 0, output: 0 }
   if (a.path === 'legacy') return { ...MARKING.legacy }
   if (a.path === 'counted') return { ...MARKING.counted }
   const e = MARKING.evidence

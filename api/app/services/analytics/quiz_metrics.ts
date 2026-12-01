@@ -44,6 +44,7 @@ const SECONDS = [0, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600]
 const SCORE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 const WAIT_MS = [0, 2000, 5000, 10_000, 20_000, 40_000, 60_000, 90_000]
 const RECORDED = [0, 3, 5, 10, 20, 30, 45, 58]
+const TRIMMED = [0, 0.5, 1, 2, 3, 5, 8, 12, 20, 30]
 
 const m = (
   key: string,
@@ -69,6 +70,8 @@ export const METRICS: MetricDef[] = [
   m('wq_short_high_relevance_share', 'Short Writing answers marked as relevant', 'rate', 'answers', '%', 'down', ['3'], 'WQ answers of 1–9 words with relevance 8 or more, of all 1–9 word answers.'),
   m('sq_marking_failed_share', 'Speaking marking failures', 'rate', 'answers', '%', 'down', ['0'], 'SQ answers whose marking failed (status failed, or no score for a non-empty answer).'),
   m('wq_marking_failed_share', 'Writing marking failures', 'rate', 'answers', '%', 'down', ['0'], 'WQ answers whose marking failed.'),
+  m('sq_not_marked_share', 'Speaking answers not marked', 'rate', 'answers', '%', 'context', [], 'SQ answers the server did not mark (quiz step A: blank, or refused by its free checks). No marking call ran; they count 0 in the skill scores.'),
+  m('wq_not_marked_share', 'Writing answers not marked', 'rate', 'answers', '%', 'context', [], 'WQ answers the server did not mark (quiz step A: blank, or refused by its free checks). No marking call ran; they count 0 in the skill scores.'),
   m('sq_correct_share', 'Speaking pass rate', 'rate', 'answers', '%', 'flat', [], 'SQ answers marked correct, of those with is_correct set. A guardrail: fixes must not move it.'),
   m('wq_correct_share', 'Writing pass rate', 'rate', 'answers', '%', 'flat', [], 'WQ answers marked correct. A guardrail.'),
   m('evidence_path_share', 'Answers on evidence marking', 'rate', 'answers', '%', 'context', [], 'Answers marked by the 3-call evidence path; it changes cost per answer.'),
@@ -106,6 +109,15 @@ export const METRICS: MetricDef[] = [
   m('ev_rerecord_share', 'Questions re-recorded', 'rate', 'events', '%', 'context', ['4', '5'], 'SQ questions (learner, attempt, day) with more than one recording stopped.'),
   m('ev_recorded_seconds', 'Recording length', 'distribution', 'events', 's', 'context', ['2', '3'], 'quiz_record_stopped seconds.', RECORDED),
   m('ev_paste_blocked_rate', 'Paste blocks per Writing question', 'rate', 'events', '%', 'context', ['5'], 'quiz_paste_blocked of WQ questions shown.'),
+  // Step A (Dec 2026): the app stops silent recordings and unmarkable writing before any paid call
+  m('ev_answer_blocked', 'Answers stopped before sending', 'count', 'events', 'answers', 'context', ['1', '2', '3', '4'], 'quiz_answer_blocked, by reason (segment status:…): a silent or too-short recording, blank, too short, random typing, the wrong script, a copy of the question.'),
+  m('ev_record_silent_share', 'Recordings stopped as silent', 'rate', 'events', '%', 'down', ['4'], 'Recordings the app did not upload because it heard no speech or they were under 1 s, of recordings stopped.'),
+  m('ev_wq_blocked_share', 'Writing answers stopped before sending', 'rate', 'events', '%', 'down', ['2', '3'], 'Writing submits the app stopped (blank, too short, random typing…), of Writing submits tried.'),
+  // Step E: the microphone check before the quiz, and the quality warning before submit
+  m('ev_mic_check', 'Microphone checks', 'count', 'events', 'checks', 'context', ['4'], 'quiz_mic_check, by result (segment result:…); skipped counts too.'),
+  m('ev_mic_check_ok_share', 'Microphone checks that worked', 'rate', 'events', '%', 'up', ['4'], 'quiz_mic_check result ok, of checks that ran (skipped and cancelled left out).'),
+  m('ev_record_quality_share', 'Recordings with a quality warning', 'rate', 'events', '%', 'down', ['4'], 'quiz_record_stopped with quality quiet, sparse or clipping, of recordings stopped.'),
+  m('ev_trimmed_seconds', 'Silence trimmed per recording', 'distribution', 'events', 's', 'context', ['4'], 'quiz_record_stopped trimmed_ms: silence cut off before upload (speech-to-text bills every second sent).', TRIMMED),
 
   // ---- cost (provider bills, allocated per answer; estimates labelled)
   // Total spend follows volume (a bulk assignment doubles it), so it is context; ₹ per answer is the signal
@@ -210,12 +222,25 @@ export const seg = (name: string, value: string | null | undefined) =>
 export interface AttemptDevice {
   device: string | null
   appVersion: string | null
+  /** metadata.os of the attempt's own quiz events: ios | android | desktop (from the telemetry release on). */
+  os?: string | null
+  /** The attempt's quiz events came from an app's built-in browser (WhatsApp, Instagram…). */
+  inApp?: boolean
 }
 
-/** Segments of an answer or attempt: all, its delivery context, the device and app version when known. */
-export function deliverySegments(context: Context, device: AttemptDevice | null | undefined) {
+/** Answers and attempts are also stored per quiz under this prefix: totals per quiz, nothing per learner. */
+export const QUIZ_SEGMENT = 'quiz:'
+
+/**
+ * Segments of an answer or attempt: all, its delivery context, the device and app version when
+ * known, the phone OS its own quiz events reported, and its quiz.
+ */
+export function deliverySegments(context: Context, device: AttemptDevice | null | undefined, quizId?: number | null) {
   const out = ['all', seg('context', context), seg('device', device?.device ?? null)]
   if (device?.appVersion) out.push(seg('app', device.appVersion))
+  if (device?.os) out.push(seg('os', device.os))
+  if (device?.inApp) out.push('in_app:yes')
+  if (quizId !== null && quizId !== undefined && Number.isFinite(quizId)) out.push(`${QUIZ_SEGMENT}${quizId}`)
   return out
 }
 
@@ -223,13 +248,14 @@ export function answerMetrics(answers: AnswerRow[], deviceOf: (a: AnswerRow) => 
   const acc = new Acc()
   for (const a of answers) {
     if (a.day < from || a.day >= to) continue
-    const s = deliverySegments(a.context, deviceOf(a))
+    const s = deliverySegments(a.context, deviceOf(a), a.quizId)
     const d = a.day
     if (a.type === 'SQ') {
       acc.count(d, 'sq_answers', s)
       if (a.onTime !== null) acc.rate(d, 'sq_late_share', s, a.onTime === false)
       acc.rate(d, 'sq_no_speech_share', s, a.words === 0)
       acc.rate(d, 'sq_marking_failed_share', s, a.failed)
+      acc.rate(d, 'sq_not_marked_share', s, a.notMarked)
       if (a.isCorrect !== null) acc.rate(d, 'sq_correct_share', s, a.isCorrect)
       acc.value(d, 'sq_words', s, a.words)
       acc.value(d, 'sq_time_taken', s, a.timeTaken !== null && a.timeTaken > 0 ? a.timeTaken : null)
@@ -243,13 +269,15 @@ export function answerMetrics(answers: AnswerRow[], deviceOf: (a: AnswerRow) => 
       if (a.words >= 1) acc.rate(d, 'wq_under_10_words_share', s, a.words < 10)
       if (a.words >= 1 && a.words < 10 && a.relevance !== null) acc.rate(d, 'wq_short_high_relevance_share', s, a.relevance >= 8)
       acc.rate(d, 'wq_marking_failed_share', s, a.failed)
+      acc.rate(d, 'wq_not_marked_share', s, a.notMarked)
       if (a.isCorrect !== null) acc.rate(d, 'wq_correct_share', s, a.isCorrect)
       acc.value(d, 'wq_words', s, a.words)
       acc.value(d, 'wq_time_taken', s, a.timeTaken !== null && a.timeTaken > 0 ? a.timeTaken : null)
       acc.value(d, 'wq_relevance', s, a.relevance)
       acc.value(d, 'wq_grammar', s, a.grammar)
     }
-    acc.rate(d, 'evidence_path_share', s, a.path === 'evidence')
+    // Not-marked answers (quiz step A) were marked by no path.
+    if (!a.notMarked) acc.rate(d, 'evidence_path_share', s, a.path === 'evidence')
     if (a.path === 'evidence') acc.rate(d, 'evidence_retried_share', s, a.attempts > 1)
   }
   return acc.rows()
@@ -278,7 +306,7 @@ export function attemptMetrics(attempts: AttemptRow[], deviceOf: (a: AttemptRow)
   const acc = new Acc()
   for (const a of attempts) {
     if (a.day < from || a.day >= to || a.answered < 1) continue
-    const s = deliverySegments(a.context, deviceOf(a))
+    const s = deliverySegments(a.context, deviceOf(a), a.quizId)
     acc.count(a.day, 'attempts_started', s)
     acc.rate(a.day, 'attempt_finished_share', s, a.finished)
     if (a.speakingWriting > 0) acc.rate(a.day, 'sw_attempt_finished_share', s, a.finished)
@@ -347,6 +375,9 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       case 'quiz_record_stopped': {
         const secs = e.seconds ?? e.durationSec
         acc.value(day, 'ev_recorded_seconds', s, secs)
+        acc.rate(day, 'ev_record_silent_share', s, false)
+        acc.rate(day, 'ev_record_quality_share', s, !!e.quality)
+        if (e.trimmedMs !== null && e.trimmedMs !== undefined) acc.value(day, 'ev_trimmed_seconds', s, e.trimmedMs / 1000)
         if (type === 'SQ') {
           const key = `${e.userId}|${e.logId ?? '-'}|${e.questionId ?? '-'}|${day}`
           const cur = recordings.get(key) ?? { day, segments: s, stops: 0 }
@@ -357,6 +388,16 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       }
       case 'quiz_answer_submitted':
         if (sw) acc.rate(day, 'ev_submit_failed_rate', s, false)
+        if (type === 'WQ') acc.rate(day, 'ev_wq_blocked_share', s, false)
+        break
+      case 'quiz_mic_check':
+        acc.count(day, 'ev_mic_check', [...s, seg('result', e.result)])
+        if (e.result && e.result !== 'skipped' && e.result !== 'cancelled') acc.rate(day, 'ev_mic_check_ok_share', s, e.result === 'ok')
+        break
+      case 'quiz_answer_blocked':
+        acc.count(day, 'ev_answer_blocked', [...s, seg('status', e.status)])
+        if (e.status === 'no_speech' || e.status === 'recording_too_short') acc.hit(day, 'ev_record_silent_share', s)
+        if (type === 'WQ') acc.rate(day, 'ev_wq_blocked_share', s, true)
         break
       case 'quiz_submit_failed':
         if (sw) {
@@ -599,11 +640,148 @@ export function compareWindows(def: MetricDef, before: DayRow[], after: DayRow[]
   if (se !== null) out.interval = [out.change - 1.96 * se, out.change + 1.96 * se]
 
   const sampleTooSmall = def.kind === 'rate' || def.kind === 'distribution' ? Math.min(b.den, a.den) < MIN_SAMPLE : false
-  if (afterDays < MIN_AFTER_DAYS) out.verdict = 'too_early'
-  else if (sampleTooSmall || !out.interval) out.verdict = 'too_few'
-  else if (out.interval[0] > 0 || out.interval[1] < 0) {
-    const up = out.change > 0
-    out.verdict = def.better === 'up' ? (up ? 'better' : 'worse') : def.better === 'down' ? (up ? 'worse' : 'better') : 'changed'
-  } else out.verdict = 'no_clear_change'
+  out.verdict = decide(def, out.change, out.interval, afterDays, sampleTooSmall)
+  return out
+}
+
+/** The verdict rule shared by the whole-window and the same-quizzes comparisons. */
+function decide(def: MetricDef, change: number, interval: [number, number] | null, afterDays: number, sampleTooSmall: boolean): Verdict {
+  if (afterDays < MIN_AFTER_DAYS) return 'too_early'
+  if (sampleTooSmall || !interval) return 'too_few'
+  if (interval[0] > 0 || interval[1] < 0) {
+    const up = change > 0
+    return def.better === 'up' ? (up ? 'better' : 'worse') : def.better === 'down' ? (up ? 'worse' : 'better') : 'changed'
+  }
+  return 'no_clear_change'
+}
+
+// ---- marking outages
+
+/**
+ * A marking outage: a day when marking failed on far more answers than usual (the provider or
+ * the server was down). Normal days in Oct–Nov 2026: Speaking 5–9 %, Writing 19–31 %; the
+ * outages (10, 11, 14, 21, 22 Oct; 1, 2, 10, 18, 25 Nov) 22–76 % / 35–82 %. One outage day in
+ * a window moves its failure rates (and its marking spend) by several points, so the
+ * before/after view leaves outage days out unless asked, and lists them.
+ */
+export const OUTAGE = { sqFailedShare: 0.15, wqFailedShare: 0.4, minAnswers: 200 }
+
+export interface OutageDay {
+  day: string
+  sqAnswers: number
+  sqFailed: number
+  wqAnswers: number
+  wqFailed: number
+}
+
+/** Outage days among all-learners rows of sq_ and wq_marking_failed_share (other rows are ignored). */
+export function outageDays(rows: Pick<MetricRow, 'day' | 'metric' | 'num' | 'den'>[]): OutageDay[] {
+  const byDay = new Map<string, OutageDay>()
+  for (const r of rows) {
+    const sq = r.metric === 'sq_marking_failed_share'
+    if (!sq && r.metric !== 'wq_marking_failed_share') continue
+    const d = byDay.get(r.day) ?? { day: r.day, sqAnswers: 0, sqFailed: 0, wqAnswers: 0, wqFailed: 0 }
+    if (sq) {
+      d.sqAnswers += r.den
+      d.sqFailed += r.num
+    } else {
+      d.wqAnswers += r.den
+      d.wqFailed += r.num
+    }
+    byDay.set(r.day, d)
+  }
+  const hit = (failed: number, answers: number, share: number) => answers >= OUTAGE.minAnswers && failed / answers >= share
+  return [...byDay.values()]
+    .filter((d) => hit(d.sqFailed, d.sqAnswers, OUTAGE.sqFailedShare) || hit(d.wqFailed, d.wqAnswers, OUTAGE.wqFailedShare))
+    .sort((a, b) => a.day.localeCompare(b.day))
+}
+
+// ---- the same quizzes before and after
+
+/** One quiz's totals over a window (SUM of its quiz:<id> rows). */
+export interface QuizTotals {
+  quizId: number
+  num: number
+  den: number
+}
+
+/** A quiz with fewer answers (or attempts) than this on either side is left out of the same-quizzes comparison. */
+export const MIN_QUIZ_SAMPLE = 20
+
+/** The quiz id in a quiz segment label, or null. */
+export function quizOfSegment(segment: string) {
+  if (!segment.startsWith(QUIZ_SEGMENT)) return null
+  const id = Number(segment.slice(QUIZ_SEGMENT.length))
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+/**
+ * Before vs after on the same quizzes. Each quiz with enough answers on both sides is compared
+ * with itself, and the per-quiz differences are averaged with the after window's mix of quizzes
+ * (direct standardisation). A change in which quizzes learners were given (a bulk assignment,
+ * a new module) then no longer reads as an effect of the change; a change in who answers them
+ * still can. Rates and distribution means only. `spread` is a distribution's variance on each
+ * side, from the all-learners histogram (a quiz's own histogram isn't summed in SQL).
+ * `coverage` is the share of the after window's sample on the compared quizzes.
+ */
+export function compareSameQuizzes(
+  def: MetricDef,
+  before: QuizTotals[],
+  after: QuizTotals[],
+  afterDays: number,
+  spread?: { before: number; after: number }
+) {
+  if (def.kind !== 'rate' && def.kind !== 'distribution') return null
+  const totals = (list: QuizTotals[]) => {
+    const byQuiz = new Map<number, { num: number; den: number }>()
+    for (const t of list) {
+      const cur = byQuiz.get(t.quizId) ?? { num: 0, den: 0 }
+      cur.num += t.num
+      cur.den += t.den
+      byQuiz.set(t.quizId, cur)
+    }
+    return byQuiz
+  }
+  const b = totals(before)
+  const a = totals(after)
+  const afterSample = [...a.values()].reduce((s, x) => s + x.den, 0)
+  const matched = [...a.entries()].filter(([q, x]) => x.den >= MIN_QUIZ_SAMPLE && (b.get(q)?.den ?? 0) >= MIN_QUIZ_SAMPLE)
+  const weightTotal = matched.reduce((s, [, x]) => s + x.den, 0)
+  const out = {
+    before: null as number | null,
+    after: null as number | null,
+    change: null as number | null,
+    interval: null as [number, number] | null,
+    verdict: 'too_few' as Verdict,
+    quizzes: matched.length,
+    sample: { before: matched.reduce((s, [q]) => s + b.get(q)!.den, 0), after: weightTotal },
+    coverage: afterSample > 0 ? weightTotal / afterSample : null,
+  }
+  if (!matched.length) {
+    out.verdict = afterDays < MIN_AFTER_DAYS ? 'too_early' : 'too_few'
+    return out
+  }
+  let vb = 0
+  let va = 0
+  let v = 0
+  for (const [q, x] of matched) {
+    const y = b.get(q)!
+    const w = x.den / weightTotal
+    const pb = y.num / y.den
+    const pa = x.num / x.den
+    vb += w * pb
+    va += w * pa
+    const sb = def.kind === 'rate' ? pb * (1 - pb) : (spread?.before ?? Number.NaN)
+    const sa = def.kind === 'rate' ? pa * (1 - pa) : (spread?.after ?? Number.NaN)
+    v += w * w * (sb / y.den + sa / x.den)
+  }
+  out.before = vb
+  out.after = va
+  out.change = va - vb
+  if (Number.isFinite(v)) {
+    const se = Math.sqrt(v) * CLUSTER_FACTOR
+    out.interval = [out.change - 1.96 * se, out.change + 1.96 * se]
+  }
+  out.verdict = decide(def, out.change, out.interval, afterDays, Math.min(out.sample.before, out.sample.after) < MIN_SAMPLE)
   return out
 }

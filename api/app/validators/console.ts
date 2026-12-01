@@ -238,5 +238,7 @@ export const quizImpactValidator = vine.compile(
     segment: vine.string().trim().maxLength(64).optional(),
     window: vine.number().withoutDecimals().in([14, 28, 56]).optional(),
     skip: vine.number().withoutDecimals().min(0).max(7).optional(),
+    /** Marking outage days: left out of both windows (default) or kept in. */
+    outages: vine.enum(['exclude', 'include'] as const).optional(),
   })
 )

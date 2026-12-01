@@ -82,6 +82,7 @@ export default class QuizImpactController {
       windowDays: q.window ?? 28,
       skipDays: q.skip ?? 3,
       includeCost: actor.permissions.has('analytics.cost.read'),
+      outages: q.outages ?? 'exclude',
     })
   }
 }

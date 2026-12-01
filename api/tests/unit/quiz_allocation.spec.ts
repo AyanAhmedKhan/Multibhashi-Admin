@@ -58,6 +58,10 @@ test.group('Quiz cost weights', () => {
     assert.equal(retried.calls, 6)
     assert.equal(retried.input, 2 * e40.input)
     assert.deepEqual(markingTokens({ path: 'evidence', words: 0, sentences: 0, attempts: 1 }), { calls: 0, input: 0, output: 0 }, 'empty answers are not marked')
+    // Not marked by the server (quiz step A: blank or refused by the free checks): no marking call ran.
+    assert.deepEqual(markingTokens({ path: 'evidence', words: 40, sentences: 3, attempts: 1, notMarked: true }), { calls: 0, input: 0, output: 0 }, 'not-marked answers are not marked')
+    assert.deepEqual(markingTokens({ path: 'legacy', words: 4, sentences: 1, attempts: 1, notMarked: true }), { calls: 0, input: 0, output: 0 })
+    assert.equal(markingTokens({ path: 'legacy', words: 4, sentences: 1, attempts: 1, notMarked: false }).calls, 1)
   })
 
   test('the measured grammar input curve is followed between and beyond the points', ({ assert }) => {

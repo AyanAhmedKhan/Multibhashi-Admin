@@ -51,6 +51,8 @@ export const QUIZ_EVENTS = [
   'quiz_feedback_shown',
   'quiz_question_timeout',
   'quiz_paste_blocked',
+  'quiz_answer_blocked',
+  'quiz_mic_check',
 ] as const
 
 /** One SQ/WQ answer, as numbers only (no learner text). */
@@ -88,6 +90,12 @@ export interface AnswerRow {
   failReason: string | null
   /** Marking failed: evaluation_status = failed, or no score came back for a non-empty answer. */
   failed: boolean
+  /**
+   * Not marked by the server (quiz step A, evaluation_status not_marked): blank, or refused by its
+   * free checks. No marking call ran; the zero scores are the rule's, and the answer counts 0 in
+   * the attempt's skill scores.
+   */
+  notMarked: boolean
 }
 
 export interface AnswerSource {
@@ -203,6 +211,17 @@ export interface QuizEvent {
   timedOut: boolean | null
   hadAnswer: boolean | null
   questionType: string | null
+  /** quiz_answer_blocked: why the app stopped the answer (no_speech, too_short, gibberish…) */
+  status: string | null
+  /** quiz_record_stopped: speech heard, and silence trimmed before upload (step A) */
+  voicedMs: number | null
+  trimmedMs: number | null
+  /** quiz_answer_submitted: the shared text check's verdict on a Writing answer */
+  textStatus: string | null
+  /** quiz_mic_check: ok, quiet, clipping, no_speech, blocked, missing, busy, unsupported, in_app, unknown, skipped (step E) */
+  result: string | null
+  /** quiz_record_stopped: quiet | sparse | clipping when the app warned before submit (step E) */
+  quality: string | null
 }
 
 class QuizAnalytics {
@@ -371,6 +390,7 @@ class QuizAnalytics {
           attempts: path === 'evidence' ? attemptsFrom(stages) : 1,
           failReason: status === 'failed' ? (reasonCode(r.fail_reason) ?? 'unknown') : null,
           failed: status === 'failed' || (words > 0 && relevance === null && grammar === null),
+          notMarked: status === 'not_marked',
         })
       }
     }
@@ -463,7 +483,7 @@ class QuizAnalytics {
     const rows = await conn().rawQuery(
       `SELECT e.event_type, e.user_id, ${has('user_quiz_log_id') ? 'e.user_quiz_log_id' : 'NULL'} AS log_id, e.resource_id, e.created_at_ms, e.duration_sec,
          ${m('error', 'm_error')}, ${m('reason', 'm_reason')}, ${m('outcome', 'm_outcome')}, ${m('stage', 'm_stage')},
-         ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')},
+         ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')}, ${m('status', 'm_status')}, ${m('voiced_ms', 'm_voiced_ms')}, ${m('trimmed_ms', 'm_trimmed_ms')}, ${m('text_status', 'm_text_status')}, ${m('result', 'm_result')}, ${m('quality', 'm_quality')},
          ${m('question_id', 'm_question_id')}, ${m('question_type', 'm_question_type')}, ${m('os', 'm_os')}, ${m('in_app', 'm_in_app')},
          ${sessions && schema.has('student_sessions', 'device') ? 's.device' : 'NULL'} AS device,
          ${sessions && schema.has('student_sessions', 'app_version') ? 's.app_version' : 'NULL'} AS app_version
@@ -488,6 +508,12 @@ class QuizAnalytics {
       seconds: numOrNull(r.m_seconds),
       timedOut: r.m_timed_out === null || r.m_timed_out === undefined ? null : boolOrNull(r.m_timed_out),
       hadAnswer: r.m_had_answer === null || r.m_had_answer === undefined ? null : boolOrNull(r.m_had_answer),
+      status: text(r.m_status, 24),
+      voicedMs: numOrNull(r.m_voiced_ms),
+      trimmedMs: numOrNull(r.m_trimmed_ms),
+      textStatus: text(r.m_text_status, 24),
+      result: text(r.m_result, 24),
+      quality: text(r.m_quality, 24),
       questionType: text(r.m_question_type, 16),
       device: text(r.device, 16),
       appVersion: text(r.app_version, 32),
@@ -539,7 +565,7 @@ class QuizAnalytics {
       const rows = await conn().rawQuery(
         `SELECT event_type, user_id, ${has('user_quiz_log_id') ? 'user_quiz_log_id' : 'NULL'} AS log_id, resource_id, created_at_ms, duration_sec,
            ${m('error', 'm_error')}, ${m('reason', 'm_reason')}, ${m('outcome', 'm_outcome')}, ${m('stage', 'm_stage')},
-           ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')},
+           ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')}, ${m('status', 'm_status')}, ${m('voiced_ms', 'm_voiced_ms')}, ${m('trimmed_ms', 'm_trimmed_ms')}, ${m('text_status', 'm_text_status')}, ${m('result', 'm_result')}, ${m('quality', 'm_quality')},
            ${m('question_id', 'm_question_id')}, ${m('question_type', 'm_question_type')}
          FROM student_activity_events
          WHERE event_type IN (${detailed.map(() => '?').join(', ')}) AND created_at_ms >= ?`,
@@ -565,6 +591,12 @@ class QuizAnalytics {
           seconds: numOrNull(r.m_seconds),
           timedOut: r.m_timed_out === null || r.m_timed_out === undefined ? null : boolOrNull(r.m_timed_out),
           hadAnswer: r.m_had_answer === null || r.m_had_answer === undefined ? null : boolOrNull(r.m_had_answer),
+      status: text(r.m_status, 24),
+      voicedMs: numOrNull(r.m_voiced_ms),
+      trimmedMs: numOrNull(r.m_trimmed_ms),
+      textStatus: text(r.m_text_status, 24),
+      result: text(r.m_result, 24),
+      quality: text(r.m_quality, 24),
           questionType: text(r.m_question_type, 8),
         })),
       }
@@ -685,8 +717,9 @@ class QuizAnalytics {
       }
       const paths = (['legacy', 'counted', 'evidence'] as MarkingPath[]).map((path) => ({
         path,
-        sq: sq.filter((a) => a.path === path).length,
-        wq: wq.filter((a) => a.path === path).length,
+        // Not-marked answers (quiz step A) were marked by no path.
+        sq: sq.filter((a) => a.path === path && !a.notMarked).length,
+        wq: wq.filter((a) => a.path === path && !a.notMarked).length,
         failed: answers.filter((a) => a.path === path && a.failed).length,
       }))
       const reasons = new Map<string, number>()
