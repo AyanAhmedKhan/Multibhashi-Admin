@@ -70,6 +70,8 @@ export const METRICS: MetricDef[] = [
   m('wq_short_high_relevance_share', 'Short Writing answers marked as relevant', 'rate', 'answers', '%', 'down', ['3'], 'WQ answers of 1–9 words with relevance 8 or more, of all 1–9 word answers.'),
   m('sq_marking_failed_share', 'Speaking marking failures', 'rate', 'answers', '%', 'down', ['0'], 'SQ answers whose marking failed (status failed, or no score for a non-empty answer).'),
   m('wq_marking_failed_share', 'Writing marking failures', 'rate', 'answers', '%', 'down', ['0'], 'WQ answers whose marking failed.'),
+  m('sq_not_marked_share', 'Speaking answers not marked', 'rate', 'answers', '%', 'context', [], 'SQ answers the server did not mark (quiz step A: blank, or refused by its free checks). No marking call ran; they count 0 in the skill scores.'),
+  m('wq_not_marked_share', 'Writing answers not marked', 'rate', 'answers', '%', 'context', [], 'WQ answers the server did not mark (quiz step A: blank, or refused by its free checks). No marking call ran; they count 0 in the skill scores.'),
   m('sq_correct_share', 'Speaking pass rate', 'rate', 'answers', '%', 'flat', [], 'SQ answers marked correct, of those with is_correct set. A guardrail: fixes must not move it.'),
   m('wq_correct_share', 'Writing pass rate', 'rate', 'answers', '%', 'flat', [], 'WQ answers marked correct. A guardrail.'),
   m('evidence_path_share', 'Answers on evidence marking', 'rate', 'answers', '%', 'context', [], 'Answers marked by the 3-call evidence path; it changes cost per answer.'),
@@ -253,6 +255,7 @@ export function answerMetrics(answers: AnswerRow[], deviceOf: (a: AnswerRow) => 
       if (a.onTime !== null) acc.rate(d, 'sq_late_share', s, a.onTime === false)
       acc.rate(d, 'sq_no_speech_share', s, a.words === 0)
       acc.rate(d, 'sq_marking_failed_share', s, a.failed)
+      acc.rate(d, 'sq_not_marked_share', s, a.notMarked)
       if (a.isCorrect !== null) acc.rate(d, 'sq_correct_share', s, a.isCorrect)
       acc.value(d, 'sq_words', s, a.words)
       acc.value(d, 'sq_time_taken', s, a.timeTaken !== null && a.timeTaken > 0 ? a.timeTaken : null)
@@ -266,13 +269,15 @@ export function answerMetrics(answers: AnswerRow[], deviceOf: (a: AnswerRow) => 
       if (a.words >= 1) acc.rate(d, 'wq_under_10_words_share', s, a.words < 10)
       if (a.words >= 1 && a.words < 10 && a.relevance !== null) acc.rate(d, 'wq_short_high_relevance_share', s, a.relevance >= 8)
       acc.rate(d, 'wq_marking_failed_share', s, a.failed)
+      acc.rate(d, 'wq_not_marked_share', s, a.notMarked)
       if (a.isCorrect !== null) acc.rate(d, 'wq_correct_share', s, a.isCorrect)
       acc.value(d, 'wq_words', s, a.words)
       acc.value(d, 'wq_time_taken', s, a.timeTaken !== null && a.timeTaken > 0 ? a.timeTaken : null)
       acc.value(d, 'wq_relevance', s, a.relevance)
       acc.value(d, 'wq_grammar', s, a.grammar)
     }
-    acc.rate(d, 'evidence_path_share', s, a.path === 'evidence')
+    // Not-marked answers (quiz step A) were marked by no path.
+    if (!a.notMarked) acc.rate(d, 'evidence_path_share', s, a.path === 'evidence')
     if (a.path === 'evidence') acc.rate(d, 'evidence_retried_share', s, a.attempts > 1)
   }
   return acc.rows()

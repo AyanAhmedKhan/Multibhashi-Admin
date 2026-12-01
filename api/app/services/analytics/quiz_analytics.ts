@@ -90,6 +90,12 @@ export interface AnswerRow {
   failReason: string | null
   /** Marking failed: evaluation_status = failed, or no score came back for a non-empty answer. */
   failed: boolean
+  /**
+   * Not marked by the server (quiz step A, evaluation_status not_marked): blank, or refused by its
+   * free checks. No marking call ran; the zero scores are the rule's, and the answer counts 0 in
+   * the attempt's skill scores.
+   */
+  notMarked: boolean
 }
 
 export interface AnswerSource {
@@ -384,6 +390,7 @@ class QuizAnalytics {
           attempts: path === 'evidence' ? attemptsFrom(stages) : 1,
           failReason: status === 'failed' ? (reasonCode(r.fail_reason) ?? 'unknown') : null,
           failed: status === 'failed' || (words > 0 && relevance === null && grammar === null),
+          notMarked: status === 'not_marked',
         })
       }
     }
@@ -710,8 +717,9 @@ class QuizAnalytics {
       }
       const paths = (['legacy', 'counted', 'evidence'] as MarkingPath[]).map((path) => ({
         path,
-        sq: sq.filter((a) => a.path === path).length,
-        wq: wq.filter((a) => a.path === path).length,
+        // Not-marked answers (quiz step A) were marked by no path.
+        sq: sq.filter((a) => a.path === path && !a.notMarked).length,
+        wq: wq.filter((a) => a.path === path && !a.notMarked).length,
         failed: answers.filter((a) => a.path === path && a.failed).length,
       }))
       const reasons = new Map<string, number>()

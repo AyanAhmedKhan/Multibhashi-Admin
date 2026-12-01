@@ -58,6 +58,7 @@ const answer = (over: Partial<AnswerRow>): AnswerRow => ({
   attempts: 1,
   failReason: null,
   failed: false,
+  notMarked: false,
   ...over,
 })
 
@@ -131,6 +132,27 @@ test.group('Quiz metrics: answers', () => {
     assert.equal(one(rows, 'wq_answers', 'device:unknown').num, 4)
     assert.equal(one(rows, 'wq_answers', 'context:webinar').num, 1)
     assert.lengthOf(pick(rows, 'sq_answers', 'all', '2026-11-12'), 0)
+  })
+
+  test('answers the server did not mark (quiz step A) have their own share and stay out of the path figures', ({ assert }) => {
+    const notMarked = { notMarked: true, evaluationStatus: 'not_marked', relevance: 0, grammar: 0, isCorrect: false }
+    const rows = answerMetrics(
+      [
+        answer({ path: 'evidence' }),
+        answer({ ...notMarked, words: 3 }),
+        answer({ type: 'WQ', path: 'evidence' }),
+        answer({ ...notMarked, type: 'WQ', words: 0 }),
+      ],
+      () => null,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.deepInclude(one(rows, 'sq_not_marked_share'), { num: 1, den: 2 })
+    assert.deepInclude(one(rows, 'wq_not_marked_share'), { num: 1, den: 2 })
+    assert.deepInclude(one(rows, 'evidence_path_share'), { num: 2, den: 2 }, 'no path marked them')
+    assert.deepInclude(one(rows, 'sq_marking_failed_share'), { num: 0, den: 2 }, 'not marked is not a failed marking')
+    // Their zeros stay in the score distributions, as the model's near-zero marks did before step A.
+    assert.equal(one(rows, 'sq_relevance').den, 2)
   })
 
   test('distributions keep the sum, the count and the buckets', ({ assert }) => {

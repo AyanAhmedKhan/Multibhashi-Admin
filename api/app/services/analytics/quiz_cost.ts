@@ -170,6 +170,7 @@ class QuizCostService {
         sentences: a.sentences,
         attempts: a.attempts,
         recordedSeconds: recorded.get(a.key) ?? null,
+        notMarked: a.notMarked,
       }))
       const dayLabels = Array.from({ length: days }, (_, i) => istDayLabel(firstDay + i))
       const reported = providerActuals(
@@ -213,7 +214,8 @@ class QuizCostService {
       }
       const byPath = (['SQ', 'WQ'] as const).flatMap((type) =>
         PATHS.map((path) => {
-          const list = answers.filter((a) => a.type === type && a.path === path)
+          // Not-marked answers (quiz step A) were marked by no path; their speech still counts in the totals.
+          const list = answers.filter((a) => a.type === type && a.path === path && !a.notMarked)
           const costs = list.map(costOf)
           return {
             type,

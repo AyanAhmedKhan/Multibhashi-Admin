@@ -249,6 +249,7 @@ class QuizMetricsStore {
       sentences: a.sentences,
       attempts: a.attempts,
       recordedSeconds: recorded.get(a.key) ?? null,
+      notMarked: a.notMarked,
     }))
     const rateMemo = new Map<string, Rates>()
     const ratesOn = (day: string) => {
