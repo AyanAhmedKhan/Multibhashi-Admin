@@ -25,10 +25,27 @@ anonymous_id STRING, user_id STRING, session_id STRING,
 platform STRING, app_version STRING, build STRING, os STRING, browser STRING, viewport_w INT64,
 screen STRING, previous_screen STRING,
 utm_source STRING, utm_medium STRING, utm_campaign STRING, referrer_domain STRING, network STRING,
-country STRING, region STRING, opted_out BOOL, props JSON`
+country STRING, region STRING, opted_out BOOL, props JSON,
+os_version STRING, device_model STRING, browser_version STRING, screen_w INT64, screen_h INT64,
+dpr FLOAT64, device_memory FLOAT64, cpu_cores INT64, touch BOOL`
   .split(',')
   .map((c) => c.trim().split(/\s+/))
   .map(([name, type]) => ({ name, type }))
+
+/** Device insights (design/device-insights): columns that existing tables gain by ALTER. */
+const DEVICE_COLUMNS = CONTRACT_COLUMNS.slice(CONTRACT_COLUMNS.findIndex((c) => c.name === 'os_version'))
+const ADDED_COLUMNS: Record<string, { name: string; type: string }[]> = {
+  events_raw: DEVICE_COLUMNS,
+  events_dev: DEVICE_COLUMNS,
+  m_sessions: [{ name: 'device_type', type: 'STRING' }, ...DEVICE_COLUMNS],
+  m_health_daily: [
+    { name: 'device_type', type: 'STRING' },
+    { name: 'os', type: 'STRING' },
+    { name: 'os_version', type: 'STRING' },
+    // People per device split, merged over a range without double counting (like m_screen_daily).
+    { name: 'users_hll', type: 'BYTES' },
+  ],
+}
 
 /** BigQuery reserved keywords that could plausibly be used as column names. */
 const RESERVED = ['at', 'all', 'by', 'current', 'default', 'end', 'from', 'groups', 'hash', 'lookup', 'new', 'range', 'rows', 'to', 'window', 'within']
@@ -54,6 +71,20 @@ test.group('Product analytics DDL (MUL-148)', () => {
     assert.equal(new Set(created).size, created.length)
   })
 
+  test('existing tables gain the device columns idempotently', async ({ assert }) => {
+    const p = await plan()
+    for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+      const alters = p.filter((s) => s.kind === 'alter' && s.object.endsWith(`.${table}`) && /ADD COLUMN/i.test(s.sql))
+      assert.lengthOf(alters, 1, table)
+      for (const { name, type } of columns) {
+        assert.match(alters[0].sql, new RegExp(`ADD COLUMN IF NOT EXISTS ${name} ${type}\\b`), `${table}.${name}`)
+      }
+      // A fresh setup creates them too, with the same types.
+      const created = columnsOf(await tableStatement(table))
+      for (const column of columns) assert.deepInclude(created, column, `${table} CREATE has ${column.name}`)
+    }
+  })
+
   test('events_raw and events_dev have exactly the contract columns, partitioning and clustering', async ({ assert }) => {
     for (const table of EVENT_TABLES) {
       const sql = await tableStatement(table)
@@ -66,7 +97,7 @@ test.group('Product analytics DDL (MUL-148)', () => {
   test('raw events expire after 395 days, debug events after 30, and an existing table is brought in line', async ({ assert }) => {
     assert.include(await tableStatement('events_raw'), 'partition_expiration_days = 395')
     assert.include(await tableStatement('events_dev'), 'partition_expiration_days = 30')
-    const alters = (await plan()).filter((s) => s.kind === 'alter')
+    const alters = (await plan()).filter((s) => s.kind === 'alter' && /SET OPTIONS/.test(s.sql))
     assert.deepEqual(
       alters.map((s) => [s.object.split('.').pop(), s.sql.match(/partition_expiration_days = (\d+)/)?.[1]]),
       [
@@ -89,7 +120,10 @@ test.group('Product analytics DDL (MUL-148)', () => {
         .split('\n')
         .filter((l) => !l.trim().startsWith('--'))
         .join('\n')
-      assert.match(code, /^(CREATE SCHEMA IF NOT EXISTS|CREATE TABLE IF NOT EXISTS|ALTER TABLE `[^`]+` SET OPTIONS)/, s.file)
+      assert.match(code, /^(CREATE SCHEMA IF NOT EXISTS|CREATE TABLE IF NOT EXISTS|ALTER TABLE `[^`]+`\s+(SET OPTIONS|ADD COLUMN IF NOT EXISTS))/, s.file)
+      // An added column is idempotent only with IF NOT EXISTS on every clause.
+      const adds = code.match(/ADD COLUMN/gi)?.length ?? 0
+      assert.equal(code.match(/ADD COLUMN IF NOT EXISTS/gi)?.length ?? 0, adds, s.file)
       assert.notMatch(code, /\b(DROP|DELETE|TRUNCATE|OR REPLACE)\b/i, s.file)
     }
   })

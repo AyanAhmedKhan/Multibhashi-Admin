@@ -34,8 +34,12 @@ export const VALUE_EVENTS = ['tutor_session_started', 'join_opened', 'quiz_start
 export const DWELL_EDGES = [0, 5, 10, 20, 30, 60, 120, 300, 600, 1800]
 export const DWELL_CAP_S = 1800
 
-/** Health events (MUL-154): essential, so they arrive even from learners who opted out. */
-export const HEALTH_EVENTS = ['app_error', 'api_slow', 'web_vital']
+/**
+ * Health events (MUL-154): app_error, api_slow and web_vital are essential, so they arrive even
+ * from learners who opted out. quiz_submit_failed (design/device-insights: kind 'failure') is an
+ * analytics-class event in the tracking plan, so opted-out learners never send it.
+ */
+export const HEALTH_EVENTS = ['app_error', 'api_slow', 'web_vital', 'quiz_submit_failed']
 
 export interface StepDef {
   label: string

@@ -169,6 +169,7 @@ router
         // Product analytics (BigQuery models, MUL-152). The drop-off learner list needs learners.read too.
         router.get('insights/product/status', [ProductInsightsController, 'status']).use(middleware.can(['analytics.read']))
         router.get('insights/product/overview', [ProductInsightsController, 'overview']).use(middleware.can(['analytics.read']))
+        router.get('insights/product/devices', [ProductInsightsController, 'devices']).use(middleware.can(['analytics.read']))
         router.get('insights/product/screens', [ProductInsightsController, 'screens']).use(middleware.can(['analytics.read']))
         router.get('insights/product/features', [ProductInsightsController, 'features']).use(middleware.can(['analytics.read']))
         router.get('insights/product/funnels', [ProductInsightsController, 'funnels']).use(middleware.can(['analytics.read']))

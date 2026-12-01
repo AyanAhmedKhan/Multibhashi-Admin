@@ -70,6 +70,7 @@ export default class AnalyticsCheckSql extends BaseCommand {
 
     await section('Insights: status and Health freshness', () => insights.status())
     await section('Insights: Overview', () => insights.overview(range))
+    await section('Insights: Devices', () => insights.devices(range))
     await section('Insights: Screens', () => insights.screens(range))
     await section('Insights: Features', () => insights.features(range))
     await section('Insights: Funnels', async () => {

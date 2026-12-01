@@ -24,7 +24,8 @@ interface LearnerDetail {
       lastSeen: string | null
       sessions30d: number
       appMinutes30d: number
-      devices: { device: string; appVersion: string | null; lastSeen: string | null }[]
+      /** label: the device details line (design/device-insights), when teachers-dashboard stored them. */
+      devices: { device: string; appVersion: string | null; lastSeen: string | null; label?: string | null }[]
       screens30d: { screen: string; visits: number; minutes: number }[]
     }
     bookings: Row[]
@@ -294,10 +295,16 @@ export function LearnerPage() {
                     <ul className="space-y-2 text-sm">
                       {profile.activity.devices.map((d, i) => (
                         <li key={i} className="flex justify-between gap-3">
-                          <span className="capitalize">
-                            {d.device ?? 'unknown'} {d.appVersion && <span className="text-muted-foreground">· v{d.appVersion}</span>}
-                          </span>
-                          <span className="text-muted-foreground">{fmtAgo(d.lastSeen)}</span>
+                          {d.label ? (
+                            <span className="min-w-0">
+                              {d.label} {d.appVersion && <span className="text-muted-foreground">· v{d.appVersion}</span>}
+                            </span>
+                          ) : (
+                            <span className="capitalize">
+                              {d.device ?? 'unknown'} {d.appVersion && <span className="text-muted-foreground">· v{d.appVersion}</span>}
+                            </span>
+                          )}
+                          <span className="shrink-0 text-muted-foreground">{d.lastSeen ? `last seen ${fmtAgo(d.lastSeen)}` : '—'}</span>
                         </li>
                       ))}
                     </ul>

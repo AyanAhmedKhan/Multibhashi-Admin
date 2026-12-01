@@ -40,7 +40,39 @@ export interface Overview {
   }
   series: { day: string; activeLearners: number; visitors: number; sessions: number; minutes: number; signups: number }[]
   weekly: { week: string; activeLearners: number; sessions: number; signups: number }[]
-  platforms: { platform: string; people: number; sessions: number }[]
+  /** People once each, under the device type they used most (design/device-insights). */
+  deviceTypes: { deviceType: string; label: string; people: number; sessions: number }[]
+}
+
+/** One line of a Devices breakdown: people (each once), their share of everyone, their sessions. */
+export interface DeviceRow {
+  label: string
+  people: number
+  pct: number
+  sessions: number
+}
+
+export interface Devices {
+  totalPeople: number
+  reportedPeople: number
+  firstReportedDate: string | null
+  deviceTypes: DeviceRow[]
+  os: DeviceRow[]
+  osVersions: DeviceRow[]
+  brands: DeviceRow[]
+  models: DeviceRow[]
+  browsers: DeviceRow[]
+  memory: DeviceRow[]
+  screens: DeviceRow[]
+}
+
+export interface HealthByDevice {
+  deviceType: string
+  os: string | null
+  osVersion: string | null
+  label: string
+  events: number
+  users: number
 }
 
 export interface ScreenRow {
@@ -126,5 +158,7 @@ export interface Health {
   slowApis: { endpoint: string; events: number; p50: number | null; p95: number | null }[]
   vitals: { name: string; events: number; p75: number | null; poorShare: number | null }[]
   slowScreens: { screen: string; appVersion: string; events: number; p75: number | null; poorShare: number | null }[]
+  errorsByDevice: HealthByDevice[]
+  failuresByDevice: HealthByDevice[]
   freshness: Freshness[]
 }

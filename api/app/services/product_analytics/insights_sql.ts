@@ -126,12 +126,106 @@ WHERE verified AND created_date BETWEEN DATE_SUB(DATE_TRUNC(${TO}, WEEK(MONDAY))
 GROUP BY week`
 }
 
-export function platformsSql(r: Refs) {
-  return `SELECT IFNULL(platform, '(unknown)') AS platform, COUNT(DISTINCT person) AS people, COUNT(*) AS sessions
-FROM ${r.t('m_sessions')}
-WHERE session_date BETWEEN ${FROM} AND ${TO}
-GROUP BY platform
+// ------------------------------------------------------------------ devices (design/device-insights)
+
+/**
+ * The period's sessions with their device, and each person's primary device: the (device type,
+ * OS, browser) they had the most sessions on, ties going to the latest. Everyone has those three
+ * since the analytics launch (from os and viewport_w). `sessions` is all the person's sessions.
+ */
+function primaryDevice(r: Refs) {
+  const reported = [
+    'COALESCE(os_version, device_model, browser_version) IS NOT NULL',
+    'COALESCE(screen_w, screen_h, cpu_cores) IS NOT NULL',
+    'COALESCE(dpr, device_memory) IS NOT NULL',
+    'touch IS NOT NULL',
+  ].join(' OR ')
+  return `s AS (
+  SELECT person, session_date, ended_at,
+    IFNULL(device_type, 'unknown') AS device_type, IFNULL(os, 'other') AS os, IFNULL(browser, 'other') AS browser,
+    os_version, device_model, browser_version, screen_w, screen_h, device_memory,
+    (${reported}) AS reported
+  FROM ${r.t('m_sessions')}
+  WHERE session_date BETWEEN ${FROM} AND ${TO}
+),
+coarse AS (
+  SELECT person, device_type, os, browser, sessions
+  FROM (
+    SELECT person, device_type, os, browser, COUNT(*) AS n, MAX(ended_at) AS last_at, SUM(COUNT(*)) OVER (PARTITION BY person) AS sessions
+    FROM s
+    GROUP BY person, device_type, os, browser
+  )
+  WHERE TRUE
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY person ORDER BY n DESC, last_at DESC) = 1
+)`
+}
+
+/**
+ * Device types for the Overview: people (each once, under their primary device) and their sessions.
+ */
+export function deviceTypesSql(r: Refs) {
+  return `WITH ${primaryDevice(r)}
+SELECT device_type, COUNT(*) AS people, SUM(sessions) AS sessions
+FROM coarse
+GROUP BY device_type
 ORDER BY people DESC`
+}
+
+/**
+ * The Devices tab: people per value of each breakdown, every person once under their primary
+ * device, so every breakdown adds up to everyone. The details (OS version, model, browser
+ * version, memory, screen) are the set the person reported most often on that device: sessions
+ * from before the app update carry none, and would otherwise outvote the update. A person with
+ * no reported details there gets NULL (the console's "Not reported").
+ * Rows: (dimension, value, people, sessions). Model values: the code, else for a reported device
+ * without one '~ios|<type>|<w>x<h>' (Apple hides the model) or '~<os>|<type>'.
+ * 'reported' (yes/no) and 'first_reported' (the period's first day with details) are the coverage.
+ */
+export function devicesSql(r: Refs) {
+  const major = (column: string) => `SPLIT(${column}, '.')[SAFE_OFFSET(0)]`
+  const screen = "CONCAT(CAST(LEAST(screen_w, screen_h) AS STRING), 'x', CAST(GREATEST(screen_w, screen_h) AS STRING))"
+  const model = `CASE
+      WHEN NOT reported THEN NULL
+      WHEN device_model IS NOT NULL THEN device_model
+      WHEN os = 'ios' THEN CONCAT('~ios|', device_type, '|', IFNULL(${screen}, '?'))
+      ELSE CONCAT('~', os, '|', device_type)
+    END`
+  const by = (dimension: string, value: string) => `SELECT '${dimension}', ${value}, COUNT(*), SUM(sessions) FROM p GROUP BY 2`
+  return `WITH ${primaryDevice(r)},
+detail AS (
+  SELECT person, os_version, device_model, browser_version, screen_w, screen_h, device_memory
+  FROM (
+    SELECT s.person, s.os_version, s.device_model, s.browser_version, s.screen_w, s.screen_h, s.device_memory,
+      COUNT(*) AS n, MAX(s.ended_at) AS last_at
+    FROM s JOIN coarse c ON c.person = s.person AND c.device_type = s.device_type AND c.os = s.os AND c.browser = s.browser
+    WHERE s.reported
+    GROUP BY s.person, s.os_version, s.device_model, s.browser_version, s.screen_w, s.screen_h, s.device_memory
+  )
+  WHERE TRUE
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY person ORDER BY n DESC, last_at DESC) = 1
+),
+p AS (
+  SELECT c.person, c.sessions, c.device_type, c.os, c.browser, d.person IS NOT NULL AS reported,
+    d.os_version, d.device_model, d.browser_version, d.screen_w, d.screen_h, d.device_memory
+  FROM coarse c LEFT JOIN detail d USING (person)
+)
+SELECT 'device_type' AS dimension, device_type AS value, COUNT(*) AS people, SUM(sessions) AS sessions FROM p GROUP BY value
+UNION ALL
+${by('os', 'os')}
+UNION ALL
+${by('os_version', `IF(reported, CONCAT(os, ' ', IFNULL(${major('os_version')}, '?')), NULL)`)}
+UNION ALL
+${by('model', model)}
+UNION ALL
+${by('browser', `IF(reported, CONCAT(browser, IFNULL(CONCAT(' ', ${major('browser_version')}), '')), NULL)`)}
+UNION ALL
+${by('memory', 'IF(reported, CAST(device_memory AS STRING), NULL)')}
+UNION ALL
+${by('screen', `IF(reported, ${screen}, NULL)`)}
+UNION ALL
+${by('reported', "IF(reported, 'yes', 'no')")}
+UNION ALL
+SELECT 'first_reported', CAST(MIN(IF(reported, session_date, NULL)) AS STRING), 0, 0 FROM s`
 }
 
 // ------------------------------------------------------------------ screens
@@ -308,6 +402,13 @@ FROM ${r.t('m_retention_weekly')} WHERE week_offset = 0 AND cohort_week >= DATE_
 
 const HEALTH = (r: Refs, kind: string) => `FROM ${r.t('m_health_daily')} WHERE kind = '${kind}' AND event_date BETWEEN ${FROM} AND ${TO}`
 
+/**
+ * One health kind by device type, OS and OS version (design/device-insights): the top 15 of each
+ * device type, so the page can filter by type. users merges the daily HLL sketches: each learner once.
+ */
+const healthByDevice = (r: Refs, kind: string) =>
+  `SELECT device_type, os, os_version, SUM(events) AS events, HLL_COUNT.MERGE(users_hll) AS users ${HEALTH(r, kind)} GROUP BY device_type, os, os_version QUALIFY ROW_NUMBER() OVER (PARTITION BY device_type ORDER BY events DESC, os, os_version) <= 15 ORDER BY events DESC`
+
 export function healthSql(r: Refs) {
   return {
     errorsDaily: `SELECT event_date AS day, SUM(events) AS events ${HEALTH(r, 'error')} GROUP BY day ORDER BY day`,
@@ -317,6 +418,9 @@ export function healthSql(r: Refs) {
     // Daily percentiles can't be merged exactly: weighted by each day's count, labelled "≈".
     slowApis: `SELECT name AS endpoint, SUM(events) AS events, SAFE_DIVIDE(SUM(p50 * events), SUM(IF(p50 IS NULL, 0, events))) AS p50, SAFE_DIVIDE(SUM(p95 * events), SUM(IF(p95 IS NULL, 0, events))) AS p95 ${HEALTH(r, 'api_slow')} GROUP BY endpoint ORDER BY events DESC LIMIT 15`,
     vitals: `SELECT name, SUM(events) AS events, SAFE_DIVIDE(SUM(p75 * events), SUM(IF(p75 IS NULL, 0, events))) AS p75, SAFE_DIVIDE(SUM(poor), SUM(events)) AS poor_share ${HEALTH(r, 'web_vital')} GROUP BY name ORDER BY name`,
+    errorsByDevice: healthByDevice(r, 'error'),
+    // quiz_submit_failed (kind 'failure', named by the event).
+    failuresByDevice: healthByDevice(r, 'failure'),
     slowScreens: `SELECT screen, app_version, SUM(events) AS events, SAFE_DIVIDE(SUM(p75 * events), SUM(IF(p75 IS NULL, 0, events))) AS p75, SAFE_DIVIDE(SUM(poor), SUM(events)) AS poor_share ${HEALTH(r, 'web_vital')} AND name = 'LCP' GROUP BY screen, app_version HAVING events >= 5 ORDER BY p75 DESC LIMIT 15`,
   }
 }

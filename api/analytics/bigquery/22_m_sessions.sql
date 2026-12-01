@@ -22,7 +22,17 @@ CREATE TABLE IF NOT EXISTS `{{project}}.{{dataset}}.m_sessions` (
   browser STRING,
   country STRING,
   utm_source STRING,
-  modelled_at TIMESTAMP
+  modelled_at TIMESTAMP,
+  device_type STRING,
+  os_version STRING,
+  device_model STRING,
+  browser_version STRING,
+  screen_w INT64,
+  screen_h INT64,
+  dpr FLOAT64,
+  device_memory FLOAT64,
+  cpu_cores INT64,
+  touch BOOL
 )
 PARTITION BY session_date
 CLUSTER BY user_id
@@ -30,3 +40,17 @@ OPTIONS (
   partition_expiration_days = 395,
   description = 'App sessions per IST day (model, rebuilt per partition by analytics:models).'
 );
+
+-- Device details (design/device-insights): the session's device type (phone / tablet / computer /
+-- unknown) and the first non-null value of each device field. Tables created before them gain the columns here.
+ALTER TABLE `{{project}}.{{dataset}}.m_sessions`
+  ADD COLUMN IF NOT EXISTS device_type STRING,
+  ADD COLUMN IF NOT EXISTS os_version STRING,
+  ADD COLUMN IF NOT EXISTS device_model STRING,
+  ADD COLUMN IF NOT EXISTS browser_version STRING,
+  ADD COLUMN IF NOT EXISTS screen_w INT64,
+  ADD COLUMN IF NOT EXISTS screen_h INT64,
+  ADD COLUMN IF NOT EXISTS dpr FLOAT64,
+  ADD COLUMN IF NOT EXISTS device_memory FLOAT64,
+  ADD COLUMN IF NOT EXISTS cpu_cores INT64,
+  ADD COLUMN IF NOT EXISTS touch BOOL;

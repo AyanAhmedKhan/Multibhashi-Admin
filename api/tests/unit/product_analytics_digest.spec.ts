@@ -22,7 +22,7 @@ function fakeInsights(over: { funnelSteps?: Record<string, { now: number[]; befo
               newVerified: 60, prevVerified: 40, newVerifiedChange: 50,
               activation: { cohort: 50, activated: 20, rate: 40, bySignup: 50 },
             },
-            series: [], weekly: [], platforms: [],
+            series: [], weekly: [], deviceTypes: [],
           }),
     features: async () =>
       ready({

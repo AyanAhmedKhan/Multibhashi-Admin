@@ -83,6 +83,15 @@ export function bqMessage(error: unknown) {
   return String(e?.errors?.[0]?.message ?? e?.message ?? error).slice(0, 300)
 }
 
+/**
+ * A column the query names isn't in the table: the setup that adds it (analytics:bq-setup
+ * --apply) hasn't run on this dataset yet. Pages that read new columns fall back quietly.
+ */
+export function isMissingColumn(error: unknown) {
+  const e = error as { message?: string; errors?: { message?: string }[] }
+  return /unrecognized name|not found inside|is not present in table/i.test(`${e?.errors?.[0]?.message ?? ''} ${e?.message ?? ''}`)
+}
+
 /** A missing table or dataset: the setup or the first model run hasn't happened yet. */
 export function isNotFound(error: unknown) {
   const e = error as { code?: number; message?: string }

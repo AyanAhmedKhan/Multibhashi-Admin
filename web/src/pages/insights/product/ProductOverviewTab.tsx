@@ -64,8 +64,11 @@ export function ProductOverviewTab({ days }: { days: number }) {
             >
               <Bars data={d.weekly} x="week" y="activeLearners" xFormat={fmtDay} label="weekly active learners" />
             </ChartCard>
-            <Card title="Platforms" description="People with a session in the period, including visitors who haven’t signed in.">
-              <RankList rows={d.platforms.map((p) => ({ label: p.platform, value: p.people }))} unit="people" />
+            <Card
+              title="Devices"
+              description="People with a session in the period, including visitors who haven’t signed in, each once under the device they used most. More on the Devices tab."
+            >
+              <RankList rows={d.deviceTypes.map((t) => ({ label: t.label, value: t.people }))} unit="people" />
             </Card>
           </div>
           {d.totals.activation.cohort > 0 && d.totals.activation.bySignup === 0 && (

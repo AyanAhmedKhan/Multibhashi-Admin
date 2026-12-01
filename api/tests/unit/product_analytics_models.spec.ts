@@ -1,7 +1,8 @@
 import { test } from '@japa/runner'
 import { orderedFunnel, type FunnelStep } from '#services/analytics/funnel'
 import { DAY_MS, IST_OFFSET_MS, istDayOf, istDayStart } from '#helpers/ist'
-import { DWELL_EDGES, FEATURES, FUNNELS, FUNNEL_BY_KEY, MAX_WINDOW_DAYS, featureCase } from '#services/product_analytics/catalog'
+import { DWELL_EDGES, FEATURES, FUNNELS, FUNNEL_BY_KEY, HEALTH_EVENTS, MAX_WINDOW_DAYS, featureCase } from '#services/product_analytics/catalog'
+import { DEVICE_FIELDS, deviceTypeSql } from '#services/product_analytics/device_type'
 import {
   MODEL_STEPS,
   checkSql,
@@ -236,8 +237,50 @@ test.group('Daily models (MUL-151)', () => {
     for (const sql of [sessionsSql(r), screenDailySql(r), featureDailySql(r), userFirstsSql(r), ...FUNNELS.map((f) => funnelSql(r, f))]) {
       assert.include(sql, 'IFNULL(e.opted_out, FALSE) = FALSE')
     }
-    assert.notInclude(healthDailySql(r), 'opted_out')
-    assert.include(healthDailySql(r), "e.event_name IN ('app_error', 'api_slow', 'web_vital')")
+    // Health keeps opted-out learners' essential events: opted_out never filters its rows…
+    assert.notMatch(healthDailySql(r), /WHERE[^\n]*opted_out/)
+    assert.include(healthDailySql(r), "e.event_name IN ('app_error', 'api_slow', 'web_vital', 'quiz_submit_failed')")
+  })
+
+  test('health: an event sent after opting out never borrows its session’s device details', ({ assert }) => {
+    // A learner who opts out mid-session: the session row holds their earlier details.
+    assert.include(healthDailySql(r), 's.session_id = e.session_id AND NOT IFNULL(e.opted_out, FALSE)')
+  })
+
+  test('health: people are a daily HLL sketch, so a range counts each learner once', ({ assert }) => {
+    const sql = healthDailySql(r)
+    const columns = /INSERT INTO [^(]+\(([^)]+)\)/.exec(sql)![1].split(',').map((c) => c.trim())
+    assert.include(columns, 'users_hll')
+    assert.include(sql, 'HLL_COUNT.INIT(person)')
+  })
+
+  test('sessions: the device type and the first non-null value of each device detail (design/device-insights §7.4)', ({ assert }) => {
+    const sql = sessionsSql(r)
+    const columns = /INSERT INTO [^(]+\(([^)]+)\)/.exec(sql)![1].split(',').map((c) => c.trim())
+    for (const c of ['device_type', ...DEVICE_FIELDS]) assert.include(columns, c)
+    assert.equal(new Set(columns).size, columns.length)
+    // The day's events carry the device columns and the viewport.
+    for (const c of ['viewport_w', ...DEVICE_FIELDS]) assert.include(sql, `e.${c}`)
+    // Events sent before the details resolved carry nulls: the first non-null value wins.
+    for (const c of DEVICE_FIELDS) assert.include(sql, `ARRAY_AGG(${c} IGNORE NULLS ORDER BY ts LIMIT 1)[SAFE_OFFSET(0)] AS ${c}`)
+    assert.include(sql, 'ARRAY_AGG(os IGNORE NULLS ORDER BY ts LIMIT 1)[SAFE_OFFSET(0)] AS device_os')
+    // The smallest width: a phone turned sideways still counts as a phone.
+    assert.include(sql, 'MIN(viewport_w) AS min_viewport_w')
+    assert.include(sql, deviceTypeSql({ os: 'device_os', screenW: 'screen_w', screenH: 'screen_h', touch: 'touch', viewportW: 'min_viewport_w' }))
+  })
+
+  test('health: quiz_submit_failed is a failure named by its event; rows carry device type, OS and OS version', ({ assert }) => {
+    assert.include(HEALTH_EVENTS, 'quiz_submit_failed')
+    const sql = healthDailySql(r)
+    assert.include(sql, "WHEN 'quiz_submit_failed' THEN 'failure'")
+    assert.include(sql, "WHEN 'quiz_submit_failed' THEN e.event_name")
+    const columns = /INSERT INTO [^(]+\(([^)]+)\)/.exec(sql)![1].split(',').map((c) => c.trim())
+    for (const c of ['device_type', 'os', 'os_version']) assert.include(columns, c)
+    assert.include(sql, 'GROUP BY kind, name, screen, app_version, platform, device_type, os, os_version')
+    // The session's device (its first non-null details) when the sessions model has it; else the event row's own.
+    assert.include(sql, `LEFT JOIN ${T('m_sessions')} s ON s.session_date = CAST(@run_date AS DATE) AND s.session_id = e.session_id`)
+    assert.include(sql, "COALESCE(s.device_type, CASE")
+    assert.include(sql, 'COALESCE(s.os_version, e.os_version)')
   })
 
   test('the helpers merge with min/max, so re-running a day changes nothing', ({ assert }) => {

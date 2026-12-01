@@ -11,6 +11,7 @@ import { TutorTab } from './TutorTab'
 import { CostTab } from './CostTab'
 import { QuizzesTab } from './QuizzesTab'
 import { ProductOverviewTab } from './product/ProductOverviewTab'
+import { DevicesTab } from './product/DevicesTab'
 import { ScreensTab } from './product/ScreensTab'
 import { FeaturesTab } from './product/FeaturesTab'
 import { FunnelsTab } from './product/FunnelsTab'
@@ -68,6 +69,7 @@ export function InsightsPage() {
     { key: 'cost', label: 'Cost & margin', show: can('analytics.cost.read'), group: 'activity', node: <CostTab days={days} /> },
     // Product analytics: the app's own events in BigQuery, modelled nightly (MUL-152).
     { key: 'overview', label: 'Overview', show: true, group: 'product', node: <ProductOverviewTab days={days} /> },
+    { key: 'devices', label: 'Devices', show: true, group: 'product', node: <DevicesTab days={days} /> },
     { key: 'screens', label: 'Screens', show: true, group: 'product', node: <ScreensTab days={days} /> },
     { key: 'features', label: 'Features', show: true, group: 'product', node: <FeaturesTab days={days} /> },
     { key: 'funnels', label: 'Funnels', show: true, group: 'product', node: <FunnelsTab days={days} /> },

@@ -11,6 +11,7 @@ import {
   sqlList,
   type FunnelDef,
 } from '#services/product_analytics/catalog'
+import { DEVICE_FIELDS, deviceTypeSql } from '#services/product_analytics/device_type'
 import type { Refs, Warehouse } from '#services/product_analytics/warehouse'
 
 /**
@@ -48,7 +49,8 @@ function dayEvents(r: Refs) {
       e.event_name,
       ${TS} AS ts,
       IF(e.event_name = 'screen_viewed', ${SCREEN}, NULL) AS screen_name,
-      e.platform, e.app_version, e.os, e.browser, e.country, e.utm_source
+      e.platform, e.app_version, e.os, e.browser, e.country, e.utm_source,
+      e.viewport_w, ${DEVICE_FIELDS.map((c) => `e.${c}`).join(', ')}
     FROM ${r.t('events_raw')} e
     LEFT JOIN ${r.t('m_identity_links')} l ON l.anonymous_id = e.anonymous_id
     WHERE e.event_date = ${D} AND ${BEHAVIOURAL}`
@@ -130,12 +132,21 @@ WHEN NOT MATCHED THEN
 
 // ------------------------------------------------------------------ daily partitions
 
+/**
+ * The session's device (design/device-insights §7.4): each detail is its first non-null value in
+ * the session, because events sent before the app had read the details carry nulls. The device
+ * type uses the first non-null os and the session's smallest viewport width (a phone turned
+ * sideways still counts as a phone).
+ */
+const SESSION_DEVICE_TYPE = deviceTypeSql({ os: 'device_os', screenW: 'screen_w', screenH: 'screen_h', touch: 'touch', viewportW: 'min_viewport_w' })
+
 export function sessionsSql(r: Refs) {
   return replacePartition(
     r.t('m_sessions'),
     'session_date',
     `INSERT INTO ${r.t('m_sessions')} (session_date, session_id, person, user_id, anonymous_id, started_at, ended_at, duration_s, events, screen_views,
-  entry_screen, exit_screen, platform, app_version, os, browser, country, utm_source, modelled_at)
+  entry_screen, exit_screen, platform, app_version, os, browser, country, utm_source, modelled_at,
+  device_type, ${DEVICE_FIELDS.join(', ')})
 WITH ev AS (
   ${dayEvents(r)}
 ),
@@ -150,14 +161,19 @@ s AS (
     COUNTIF(screen_name IS NOT NULL) AS screen_views,
     ARRAY_AGG(screen_name IGNORE NULLS ORDER BY ts LIMIT 1)[SAFE_OFFSET(0)] AS entry_screen,
     ARRAY_AGG(screen_name IGNORE NULLS ORDER BY ts DESC LIMIT 1)[SAFE_OFFSET(0)] AS exit_screen,
-    ARRAY_AGG(STRUCT(platform, app_version, os, browser, country, utm_source) ORDER BY ts LIMIT 1)[OFFSET(0)] AS ctx
+    ARRAY_AGG(STRUCT(platform, app_version, os, browser, country, utm_source) ORDER BY ts LIMIT 1)[OFFSET(0)] AS ctx,
+    ARRAY_AGG(os IGNORE NULLS ORDER BY ts LIMIT 1)[SAFE_OFFSET(0)] AS device_os,
+    MIN(viewport_w) AS min_viewport_w,
+    ${DEVICE_FIELDS.map((c) => `ARRAY_AGG(${c} IGNORE NULLS ORDER BY ts LIMIT 1)[SAFE_OFFSET(0)] AS ${c}`).join(',\n    ')}
   FROM ev
   GROUP BY sid
 )
 SELECT
   ${D}, sid, COALESCE(user_id, CONCAT('anon:', IFNULL(anonymous_id, sid))), user_id, anonymous_id, started_at, ended_at,
   TIMESTAMP_DIFF(ended_at, started_at, SECOND), events, screen_views, entry_screen, exit_screen,
-  ctx.platform, ctx.app_version, ctx.os, ctx.browser, ctx.country, ctx.utm_source, CURRENT_TIMESTAMP()
+  ctx.platform, ctx.app_version, ctx.os, ctx.browser, ctx.country, ctx.utm_source, CURRENT_TIMESTAMP(),
+  ${SESSION_DEVICE_TYPE},
+  ${DEVICE_FIELDS.join(', ')}
 FROM s`
   )
 }
@@ -234,30 +250,43 @@ HAVING COUNT(*) > 0`
   )
 }
 
+/**
+ * Health per day (MUL-154): errors, slow calls, web vitals, and quiz submit failures (kind
+ * 'failure', named by the event), each split by device type, OS and OS version
+ * (design/device-insights). The device is the session's from m_sessions (built just before, with
+ * the first non-null details of the session, so an error raised before the app had read them
+ * still gets them); without one (opted-out learners' essential events, or no session id) the
+ * event row's own context: its os and, for the type, its viewport.
+ */
 export function healthDailySql(r: Refs) {
   const prop = (name: string) => `JSON_VALUE(e.props, '$.${name}')`
+  const eventDeviceType = deviceTypeSql({ os: 'e.os', screenW: 'e.screen_w', screenH: 'e.screen_h', touch: 'e.touch', viewportW: 'e.viewport_w' })
   return replacePartition(
     r.t('m_health_daily'),
     'event_date',
-    `INSERT INTO ${r.t('m_health_daily')} (event_date, kind, name, screen, app_version, platform, events, users, p50, p75, p95, poor, modelled_at)
+    `INSERT INTO ${r.t('m_health_daily')} (event_date, kind, name, screen, app_version, platform, events, users, p50, p75, p95, poor, modelled_at, device_type, os, os_version, users_hll)
 WITH m AS (
   SELECT
-    CASE e.event_name WHEN 'app_error' THEN 'error' WHEN 'api_slow' THEN 'api_slow' ELSE 'web_vital' END AS kind,
-    IFNULL(CASE e.event_name WHEN 'app_error' THEN ${prop('type')} WHEN 'api_slow' THEN ${prop('endpoint_group')} ELSE ${prop('name')} END, 'unknown') AS name,
+    CASE e.event_name WHEN 'app_error' THEN 'error' WHEN 'api_slow' THEN 'api_slow' WHEN 'quiz_submit_failed' THEN 'failure' ELSE 'web_vital' END AS kind,
+    IFNULL(CASE e.event_name WHEN 'app_error' THEN ${prop('type')} WHEN 'api_slow' THEN ${prop('endpoint_group')} WHEN 'quiz_submit_failed' THEN e.event_name ELSE ${prop('name')} END, 'unknown') AS name,
     CASE e.event_name WHEN 'api_slow' THEN SAFE_CAST(${prop('ms')} AS FLOAT64) WHEN 'web_vital' THEN SAFE_CAST(${prop('value')} AS FLOAT64) END AS v,
     ${prop('rating')} AS rating,
     IFNULL(COALESCE(${prop('screen')}, e.screen), '(none)') AS screen,
     IFNULL(e.app_version, '(unknown)') AS app_version,
     IFNULL(e.platform, '(unknown)') AS platform,
-    COALESCE(e.user_id, CONCAT('anon:', IFNULL(e.anonymous_id, 'unknown'))) AS person
+    COALESCE(e.user_id, CONCAT('anon:', IFNULL(e.anonymous_id, 'unknown'))) AS person,
+    COALESCE(s.device_type, ${eventDeviceType}) AS device_type,
+    COALESCE(s.os, e.os) AS os,
+    COALESCE(s.os_version, e.os_version) AS os_version
   FROM ${r.t('events_raw')} e
+  LEFT JOIN ${r.t('m_sessions')} s ON s.session_date = ${D} AND s.session_id = e.session_id AND NOT IFNULL(e.opted_out, FALSE)
   WHERE e.event_date = ${D} AND e.event_name IN (${sqlList(HEALTH_EVENTS)})
 )
 SELECT ${D}, kind, name, screen, app_version, platform, COUNT(*), COUNT(DISTINCT person),
   APPROX_QUANTILES(v, 100)[SAFE_OFFSET(50)], APPROX_QUANTILES(v, 100)[SAFE_OFFSET(75)], APPROX_QUANTILES(v, 100)[SAFE_OFFSET(95)],
-  COUNTIF(rating = 'poor'), CURRENT_TIMESTAMP()
+  COUNTIF(rating = 'poor'), CURRENT_TIMESTAMP(), device_type, os, os_version, HLL_COUNT.INIT(person)
 FROM m
-GROUP BY kind, name, screen, app_version, platform`
+GROUP BY kind, name, screen, app_version, platform, device_type, os, os_version`
   )
 }
 
