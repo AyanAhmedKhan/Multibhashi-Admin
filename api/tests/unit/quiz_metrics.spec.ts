@@ -250,6 +250,36 @@ test.group('Quiz metrics: app events', () => {
     assert.deepInclude(one(rows, 'ev_paste_blocked_rate'), { num: 1, den: 1 })
   })
 
+  const stt = (atMin: number, over: Partial<MetricEvent>) => ev('quiz_stt_result', atMin, { outcome: 'ok', ...over })
+
+  test('speech-to-text provider share, fallback share and estimated AssemblyAI spend', ({ assert }) => {
+    const rows = eventMetrics(
+      [stt(0, { provider: 'assemblyai', billedS: 3 }), stt(1, { provider: 'assemblyai', billedS: 6, fallback: true }), stt(2, { provider: 'google' })],
+      dayOf,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.deepInclude(one(rows, 'stt_assemblyai_share'), { num: 2, den: 3 })
+    assert.deepInclude(one(rows, 'stt_fallback_share'), { num: 1, den: 2 })
+    const cost = one(rows, 'cost_speech_assemblyai_inr')
+    assert.equal(cost.den, 1)
+    assert.equal(cost.basis, 'estimated')
+    assert.closeTo(cost.num, (9 / 3600) * 0.22 * 92, 0.0001)
+    assert.closeTo(cost.num, 0.0506, 0.00005)
+  })
+
+  test('older events without the new props count as Google; non-ok results are not counted', ({ assert }) => {
+    const rows = eventMetrics(
+      [stt(0, {}), stt(1, { provider: 'assemblyai', billedS: 5, outcome: 'failed' })],
+      dayOf,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.deepInclude(one(rows, 'stt_assemblyai_share'), { num: 0, den: 1 })
+    assert.lengthOf(pick(rows, 'stt_fallback_share'), 0)
+    assert.lengthOf(pick(rows, 'cost_speech_assemblyai_inr'), 0)
+  })
+
   test('stuck after a timeout: no feedback within 10 min and no other question within 30 min', ({ assert }) => {
     const timeout = ev('quiz_question_timeout', 0)
     assert.isTrue(stuckAfter(timeout, [timeout]), 'nothing happened after it')
@@ -317,6 +347,12 @@ test.group('Quiz metrics: cost', () => {
     assert.deepInclude(one(rows, 'cost_per_answer_inr'), { num: 1900, den: 3600, basis: 'usage' })
     assert.deepInclude(one(rows, 'stt_billed_seconds_per_sq'), { num: 51_200, den: 2000 })
     assert.deepInclude(one(rows, 'openai_requests_per_marked'), { num: 11_200, den: 3500 })
+  })
+
+  test('speech per Speaking answer adds the AssemblyAI spend to Google\'s', ({ assert }) => {
+    const rows = costMetrics([day({ assemblyaiInr: 100 })])
+    assert.deepInclude(one(rows, 'cost_speech_per_sq_inr'), { num: 1400, den: 2000, basis: 'estimated' })
+    assert.deepInclude(one(rows, 'cost_per_answer_inr'), { num: 2000, den: 3600 })
   })
 
   test('a day the bill has not reported has no billed-quantity rows', ({ assert }) => {

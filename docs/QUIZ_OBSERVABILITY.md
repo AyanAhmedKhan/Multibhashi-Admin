@@ -36,7 +36,7 @@ and `metadata` holding ONLY the fields below plus `quiz_id`, `question_id`,
 | `quiz_record_stopped` | recorded seconds (rounded) | `seconds` (2 dp), `reason`: `user`, `cap`, `timeout`, `blur`, `unmount` | Recording ended |
 | `quiz_record_deleted` | recorded seconds | `seconds` | Learner deleted a recording |
 | `quiz_answer_submitted` | — | `timed_out`, `seconds` (SQ), `words`, `chars` (WQ) | Submit, or timeout auto-submit |
-| `quiz_stt_result` | — | `ms`, `outcome`: `ok`, `no_speech`, `failed`, `http_status` | Speech-to-text answered |
+| `quiz_stt_result` | — | `ms`, `outcome`: `ok`, `no_speech`, `failed`, `http_status`; `provider`: `google`, `assemblyai`; `fallback`: 0/1 (AssemblyAI tried, answer fell back to Google); `billed_s` (seconds billed, 0.1 precision) | Speech-to-text answered |
 | `quiz_eval_result` | — | `ms`, `outcome`: `ok`, `failed`, `http_status` | Marking answered |
 | `quiz_submit_failed` | — | `stage`: `convert`, `stt`, `eval`; `error` (≤ 60 chars, no learner text) | Submission could not complete |
 | `quiz_feedback_shown` | — | `ms` (submit → feedback) | Feedback screen reached |
@@ -163,6 +163,19 @@ each metric is computed and which brief phase it is evidence for, is `METRICS` i
 | Attempts (parent logs) | attempts; finished; finished with Speaking/Writing; left after a timeout | 2026-09-01 |
 | App events (§2) | recording start failures (by error); submit failures (by stage); speech-to-text heard nothing or failed; marking failed; submit → feedback wait; timeouts; stuck after a timeout; re-recordings; recording length; paste blocks | the RN #45 release |
 | Bills (§3–4) | speech-to-text and marking ₹ per day; ₹ per Speaking answer, per marked answer, per answer, per finished attempt; billed seconds per Speaking answer; OpenAI requests and tokens per marked answer | 2026-09-01; `basis` says actual, usage or estimated |
+
+Speech-to-text provider metrics (from `quiz_stt_result`'s `provider`, `fallback` and `billed_s`;
+events from before those props carry none and count as Google, no fallback, no billed seconds):
+
+| Metric | How it is computed |
+|---|---|
+| `stt_assemblyai_share` | `ok` results with provider `assemblyai`, of all `ok` results |
+| `stt_fallback_share` | `ok` AssemblyAI results with `fallback` = 1, of the `ok` AssemblyAI results (lower is better) |
+| `cost_speech_assemblyai_inr` | **Estimated**, not an invoice: Σ `billed_s` of `ok` AssemblyAI results ÷ 3600 × $0.22 per hour (`ASSEMBLYAI_USD_PER_HOUR`) × the cost model's USD→INR rate (default `USD_INR` = 92 when none is passed) |
+| `cost_speech_per_sq_inr` | now (Google speech spend + the AssemblyAI estimate) ÷ Speaking answers; `basis` drops to `estimated` on days with AssemblyAI spend |
+
+The Quizzes tab (app experience) shows the AssemblyAI share, the fallback share and the
+estimated spend for the chosen period next to the speech-to-text figures.
 
 "Stuck after a timeout": an SQ/WQ timeout with no feedback for that question within 10 minutes
 and no other question shown within 30 minutes, in the same attempt.

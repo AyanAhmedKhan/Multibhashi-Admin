@@ -1,13 +1,17 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
-import { fmtDateTime, fmtDay, fmtInt } from '../../lib/format'
+import { fmtDateTime, fmtDay, fmtInt, inr } from '../../lib/format'
 import { Badge, Card, Empty, ErrorNote, Spinner, Stat, Table, Tabs, Td } from '../../components/ui'
 import { Bars, ChartCard } from '../../components/charts'
 import { RankList } from '../OverviewPage'
 import { PATH_LABEL } from './QuizCostSection'
 import { QuizReleaseLog } from './QuizReleaseLog'
 import { QuizImpact } from './QuizImpact'
+
+// Estimate only; the daily metric cost_speech_assemblyai_inr uses the cost model's rate.
+const ASSEMBLYAI_USD_PER_HOUR = 0.22
+const USD_INR = 92
 
 type Path = 'legacy' | 'counted' | 'evidence'
 interface Summary {
@@ -63,7 +67,7 @@ interface QuizInsights {
     empty: 'no_table' | 'no_events_yet' | 'none_in_period' | null
     counts: { type: string; events: number }[]
     recording: { started: number; failed: number; failedShare: number | null; failures: Tally[]; stopped: number; seconds: Summary; stopReasons: Tally[]; deleted: number; rerecordedShare: number | null }
-    stt: { results: number; noSpeechShare: number | null; failedShare: number | null; ms: Summary }
+    stt: { results: number; noSpeechShare: number | null; failedShare: number | null; ms: Summary; assemblyaiShare?: number | null; fallbackShare?: number | null; assemblyaiBilledSeconds?: number }
     marking: { results: number; failedShare: number | null; ms: Summary }
     submitFailures: Tally[]
     submitErrors: Tally[]
@@ -275,6 +279,16 @@ export function QuizzesTab({ days }: { days: number }) {
             <Stat label="No speech heard" value={pct(x.stt.noSpeechShare)} hint={`speech-to-text failed ${pct(x.stt.failedShare)} · ${fmtInt(x.stt.results)} results`} />
             <Stat label="Submit → feedback" value={ms(x.feedbackWait.median)} hint={`median · p95 ${ms(x.feedbackWait.p95)} · ${fmtInt(x.feedbackWait.count)} answers`} />
             <Stat label="Paste blocked" value={fmtInt(x.pasteBlocked)} hint={`${fmtInt(x.timeouts.events)} question timeouts${x.timeouts.hadAnswerShare !== null ? `, ${x.timeouts.hadAnswerShare}% with an answer` : ''}`} />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+            <Stat label="Transcribed by AssemblyAI" value={pct(x.stt.assemblyaiShare ?? null)} hint="of speech-to-text results that worked; older events count as Google" />
+            <Stat label="Fell back to Google" value={pct(x.stt.fallbackShare ?? null)} tone={x.stt.fallbackShare != null && x.stt.fallbackShare >= 5 ? 'red' : undefined} hint="of the AssemblyAI answers" />
+            <Stat
+              label="AssemblyAI spend (estimated)"
+              value={inr(((x.stt.assemblyaiBilledSeconds ?? 0) / 3600) * ASSEMBLYAI_USD_PER_HOUR * USD_INR, 2)}
+              hint={`${fmtInt(Math.round(x.stt.assemblyaiBilledSeconds ?? 0))} billed seconds × $${ASSEMBLYAI_USD_PER_HOUR}/h`}
+            />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
