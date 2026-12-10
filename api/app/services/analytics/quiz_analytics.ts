@@ -790,6 +790,8 @@ class QuizAnalytics {
     }
     const stt = of('quiz_stt_result')
     const sttOk = stt.filter((e) => e.outcome === 'ok')
+    // The provider shares are for Speaking answers only; Pronunciation results must not dilute them.
+    const sttOkSq = sttOk.filter((e) => e.questionType === 'SQ')
     const evals = of('quiz_eval_result')
     const timeouts = of('quiz_question_timeout')
     const submitted = of('quiz_answer_submitted')
@@ -815,8 +817,8 @@ class QuizAnalytics {
         noSpeechShare: share(stt.filter((e) => e.outcome === 'no_speech').length, stt.length),
         failedShare: share(stt.filter((e) => e.outcome === 'failed').length, stt.length),
         ms: summary(stt.flatMap((e) => (e.ms !== null && e.outcome === 'ok' ? [e.ms] : []))),
-        assemblyaiShare: share(sttOk.filter((e) => e.provider === 'assemblyai').length, sttOk.length),
-        fallbackShare: share(sttOk.filter((e) => e.fallback === true).length, sttOk.filter((e) => e.provider === 'assemblyai' || e.fallback === true).length),
+        assemblyaiShare: share(sttOkSq.filter((e) => e.provider === 'assemblyai').length, sttOkSq.length),
+        fallbackShare: share(sttOkSq.filter((e) => e.fallback === true).length, sttOkSq.filter((e) => e.provider === 'assemblyai' || e.fallback === true).length),
         assemblyaiBilledSeconds: Math.round(sttOk.reduce((t, e) => t + (e.provider === 'assemblyai' ? (e.billedS ?? 0) : 0), 0) * 10) / 10,
       },
       marking: {

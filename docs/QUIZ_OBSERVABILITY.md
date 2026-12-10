@@ -169,9 +169,9 @@ events from before those props carry none and count as Google, no fallback, no b
 
 | Metric | How it is computed |
 |---|---|
-| `stt_assemblyai_share` | `ok` results with provider `assemblyai`, of all `ok` results (fallback answers are Google answers) |
-| `stt_fallback_share` | `ok` results with `fallback` = 1, of the AssemblyAI attempts: `ok` results with provider `assemblyai` or `fallback` = 1 (the server reports a fallback as provider `google` + `fallback` 1; lower is better) |
-| `cost_speech_assemblyai_inr` | **Estimated**, not an invoice: Σ `billed_s` of `ok` results with provider `assemblyai` (a fallback's seconds are Google's) ÷ 3600 × $0.22 per hour (`ASSEMBLYAI_USD_PER_HOUR`) × the cost model's USD→INR rate (default `USD_INR` = 92 when none is passed) |
+| `stt_assemblyai_share` | `ok` Speaking (SQ) results with provider `assemblyai`, of all `ok` SQ results (fallback answers are Google answers; Pronunciation results are not counted) |
+| `stt_fallback_share` | `ok` SQ results with `fallback` = 1, of the AssemblyAI attempts: `ok` SQ results with provider `assemblyai` or `fallback` = 1 (the server reports a fallback as provider `google` + `fallback` 1; lower is better) |
+| `cost_speech_assemblyai_inr` | **Estimated**, not an invoice: Σ `billed_s` of `ok` results with provider `assemblyai` (a fallback's seconds are Google's) ÷ 3600 × $0.22 per hour (`ASSEMBLYAI_USD_PER_HOUR`) × the cost model's USD→INR rate (default `USD_INR` = 92 when none is passed). **A lower bound:** answers that only had filler words (NO_SPEECH) and fallback answers are billed by AssemblyAI but never reported here; the AssemblyAI dashboard is the bill |
 | `cost_speech_per_sq_inr` | now (Google speech spend + the AssemblyAI estimate) ÷ Speaking answers; `basis` drops to `estimated` on days with AssemblyAI spend |
 
 The Quizzes tab (app experience) shows the AssemblyAI share, the fallback share and the

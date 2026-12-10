@@ -283,11 +283,11 @@ export function QuizzesTab({ days }: { days: number }) {
 
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             <Stat label="Transcribed by AssemblyAI" value={pct(x.stt.assemblyaiShare ?? null)} hint="of speech-to-text results that worked; older events count as Google" />
-            <Stat label="Fell back to Google" value={pct(x.stt.fallbackShare ?? null)} tone={x.stt.fallbackShare != null && x.stt.fallbackShare >= 5 ? 'red' : undefined} hint="of the AssemblyAI answers" />
+            <Stat label="Fell back to Google" value={pct(x.stt.fallbackShare ?? null)} tone={x.stt.fallbackShare != null && x.stt.fallbackShare >= 2 ? 'red' : undefined} hint="of the AssemblyAI answers" />
             <Stat
               label="AssemblyAI spend (estimated)"
               value={inr(((x.stt.assemblyaiBilledSeconds ?? 0) / 3600) * ASSEMBLYAI_USD_PER_HOUR * USD_INR, 2)}
-              hint={`${fmtInt(Math.round(x.stt.assemblyaiBilledSeconds ?? 0))} billed seconds × $${ASSEMBLYAI_USD_PER_HOUR}/h`}
+              hint={`${fmtInt(Math.round(x.stt.assemblyaiBilledSeconds ?? 0))} billed seconds × $${ASSEMBLYAI_USD_PER_HOUR}/h · a lower bound; the AssemblyAI dashboard is the bill`}
             />
           </div>
 

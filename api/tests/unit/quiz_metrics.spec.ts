@@ -268,6 +268,24 @@ test.group('Quiz metrics: app events', () => {
     assert.closeTo(cost.num, 0.0169, 0.00005)
   })
 
+  test('provider and fallback shares count Speaking answers only; pronunciation results do not dilute them', ({ assert }) => {
+    const rows = eventMetrics(
+      [
+        stt(0, { provider: 'assemblyai', billedS: 3 }),
+        stt(1, { provider: 'google', fallback: true }),
+        stt(2, { provider: 'google', questionType: 'PQ' }),
+        stt(3, { provider: 'google', questionType: 'PQ' }),
+        stt(4, { provider: 'assemblyai', questionType: 'PQ', billedS: 2 }),
+        stt(5, { provider: 'google', fallback: true, questionType: 'PQ' }),
+      ],
+      dayOf,
+      '2026-11-10',
+      '2026-11-11'
+    )
+    assert.deepInclude(one(rows, 'stt_assemblyai_share'), { num: 1, den: 2 })
+    assert.deepInclude(one(rows, 'stt_fallback_share'), { num: 1, den: 2 })
+  })
+
   test('older events without the new props count as Google; non-ok results are not counted', ({ assert }) => {
     const rows = eventMetrics(
       [stt(0, {}), stt(1, { provider: 'assemblyai', billedS: 5, outcome: 'failed' })],

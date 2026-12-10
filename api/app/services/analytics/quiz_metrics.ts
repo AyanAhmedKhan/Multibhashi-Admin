@@ -107,7 +107,7 @@ export const METRICS: MetricDef[] = [
   m('ev_submit_failed_rate', 'Submit failures per answer', 'rate', 'events', '%', 'down', ['1', '4'], 'quiz_submit_failed of quiz_answer_submitted (SQ/WQ).'),
   m('ev_stt_no_speech_share', 'Speech-to-text heard nothing', 'rate', 'events', '%', 'down', ['4'], 'quiz_stt_result no_speech, of all results.'),
   m('ev_stt_failed_share', 'Speech-to-text failed', 'rate', 'events', '%', 'down', ['0', '4'], 'quiz_stt_result failed, of all results.'),
-  m('stt_assemblyai_share', 'Speaking answers transcribed by AssemblyAI', 'rate', 'events', '%', 'context', [], 'quiz_stt_result ok with provider assemblyai, of all ok results (a missing provider counts as Google; fallback answers are Google answers).'),
+  m('stt_assemblyai_share', 'Speaking answers transcribed by AssemblyAI', 'rate', 'events', '%', 'context', [], 'quiz_stt_result ok with provider assemblyai, of all ok Speaking (SQ) results (a missing provider counts as Google; fallback answers are Google answers; Pronunciation results are not counted).'),
   m('stt_fallback_share', 'AssemblyAI answers that fell back to Google', 'rate', 'events', '%', 'down', [], 'quiz_stt_result ok with fallback = 1, of the AssemblyAI attempts (ok results with provider assemblyai or fallback = 1; a fallback answer is provider google).'),
   m('ev_eval_failed_share', 'Marking failed (app side)', 'rate', 'events', '%', 'down', ['0'], 'quiz_eval_result failed, of all results.'),
   m('ev_feedback_wait_ms', 'Wait from submit to feedback', 'distribution', 'events', 'ms', 'down', ['4'], 'quiz_feedback_shown ms.', WAIT_MS),
@@ -120,7 +120,7 @@ export const METRICS: MetricDef[] = [
   // ---- cost (provider bills, allocated per answer; estimates labelled)
   // Total spend follows volume (a bulk assignment doubles it), so it is context; ₹ per answer is the signal
   m('cost_speech_inr', 'Speech-to-text spend', 'cost', 'bills', '₹', 'context', ['0'], 'Google speech-to-text attributed to quizzes, per day.'),
-  m('cost_speech_assemblyai_inr', 'AssemblyAI speech-to-text spend (estimated)', 'cost', 'events', '₹', 'context', [], "Σ billed_s of AssemblyAI quiz_stt_result events ÷ 3600 × $0.22 per hour × the USD→INR rate; an estimate, not the invoice."),
+  m('cost_speech_assemblyai_inr', 'AssemblyAI speech-to-text spend (estimated)', 'cost', 'events', '₹', 'context', [], "Σ billed_s of AssemblyAI quiz_stt_result events ÷ 3600 × $0.22 per hour × the USD→INR rate; a lower bound, not the invoice: filler-only (NO_SPEECH) and fallback answers are billed but not reported. The AssemblyAI dashboard is the bill."),
   m('cost_marking_inr', 'Marking spend', 'cost', 'bills', '₹', 'context', ['0'], 'OpenAI quiz marking, per day.'),
   m('cost_speech_per_sq_inr', 'Speech-to-text ₹ per Speaking answer', 'cost', 'bills', '₹', 'context', ['0', '2', '3'], "The day's speech spend (Google + estimated AssemblyAI) ÷ SQ answers. Longer answers (phases 2–3) raise it."),
   m('cost_marking_per_answer_inr', 'Marking ₹ per marked answer', 'cost', 'bills', '₹', 'down', ['0'], "The day's marking spend ÷ non-empty answers."),
@@ -385,10 +385,13 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
         if (e.outcome === 'ok') {
           // Events from before the provider switch carry no props: Google, no fallback.
           const assembly = e.provider === 'assemblyai'
-          acc.rate(day, 'stt_assemblyai_share', s, assembly)
-          // The server reports a fallback as provider google + fallback 1, so an AssemblyAI attempt is either.
-          const fellBack = e.fallback === true
-          if (assembly || fellBack) acc.rate(day, 'stt_fallback_share', s, fellBack)
+          // The shares are for Speaking answers (SQ) only: Pronunciation results must not dilute them.
+          if (type === 'SQ') {
+            acc.rate(day, 'stt_assemblyai_share', s, assembly)
+            // The server reports a fallback as provider google + fallback 1, so an AssemblyAI attempt is either.
+            const fellBack = e.fallback === true
+            if (assembly || fellBack) acc.rate(day, 'stt_fallback_share', s, fellBack)
+          }
           // Only AssemblyAI-billed seconds are AssemblyAI spend (a fallback's seconds are Google's).
           if (assembly) {
             if (e.billedS !== null && e.billedS !== undefined && e.billedS > 0) assemblySeconds.set(day, (assemblySeconds.get(day) ?? 0) + e.billedS)
