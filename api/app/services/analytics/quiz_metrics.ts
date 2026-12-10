@@ -39,6 +39,14 @@ export interface MetricDef {
   edges?: number[]
 }
 
+/** AssemblyAI's list price per audio hour (USD), checked 2026-12-10. */
+export const ASSEMBLYAI_USD_PER_HOUR = 0.22
+/**
+ * Default USD → INR for the estimated AssemblyAI spend (rate of 2026-12-10). The daily job
+ * passes the cost model's `usdToInr` instead, the rate the rest of the console uses.
+ */
+export const USD_INR = 92
+
 const WORDS = [0, 1, 10, 25, 50, 100, 150, 200, 300]
 const SECONDS = [0, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600]
 const SCORE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -99,6 +107,8 @@ export const METRICS: MetricDef[] = [
   m('ev_submit_failed_rate', 'Submit failures per answer', 'rate', 'events', '%', 'down', ['1', '4'], 'quiz_submit_failed of quiz_answer_submitted (SQ/WQ).'),
   m('ev_stt_no_speech_share', 'Speech-to-text heard nothing', 'rate', 'events', '%', 'down', ['4'], 'quiz_stt_result no_speech, of all results.'),
   m('ev_stt_failed_share', 'Speech-to-text failed', 'rate', 'events', '%', 'down', ['0', '4'], 'quiz_stt_result failed, of all results.'),
+  m('stt_assemblyai_share', 'Speaking answers transcribed by AssemblyAI', 'rate', 'events', '%', 'context', [], 'quiz_stt_result ok with provider assemblyai, of all ok Speaking (SQ) results (a missing provider counts as Google; fallback answers are Google answers; Pronunciation results are not counted).'),
+  m('stt_fallback_share', 'AssemblyAI answers that fell back to Google', 'rate', 'events', '%', 'down', [], 'quiz_stt_result ok with fallback = 1, of the AssemblyAI attempts (ok results with provider assemblyai or fallback = 1; a fallback answer is provider google).'),
   m('ev_eval_failed_share', 'Marking failed (app side)', 'rate', 'events', '%', 'down', ['0'], 'quiz_eval_result failed, of all results.'),
   m('ev_feedback_wait_ms', 'Wait from submit to feedback', 'distribution', 'events', 'ms', 'down', ['4'], 'quiz_feedback_shown ms.', WAIT_MS),
   m('ev_timeout_rate', 'Questions that timed out', 'rate', 'events', '%', 'down', ['2'], 'quiz_question_timeout of SQ/WQ questions shown.'),
@@ -110,8 +120,9 @@ export const METRICS: MetricDef[] = [
   // ---- cost (provider bills, allocated per answer; estimates labelled)
   // Total spend follows volume (a bulk assignment doubles it), so it is context; ₹ per answer is the signal
   m('cost_speech_inr', 'Speech-to-text spend', 'cost', 'bills', '₹', 'context', ['0'], 'Google speech-to-text attributed to quizzes, per day.'),
+  m('cost_speech_assemblyai_inr', 'AssemblyAI speech-to-text spend (estimated)', 'cost', 'events', '₹', 'context', [], "Σ billed_s of AssemblyAI quiz_stt_result events ÷ 3600 × $0.22 per hour × the USD→INR rate; a lower bound, not the invoice: filler-only (NO_SPEECH) and fallback answers are billed but not reported. The AssemblyAI dashboard is the bill."),
   m('cost_marking_inr', 'Marking spend', 'cost', 'bills', '₹', 'context', ['0'], 'OpenAI quiz marking, per day.'),
-  m('cost_speech_per_sq_inr', 'Speech-to-text ₹ per Speaking answer', 'cost', 'bills', '₹', 'context', ['0', '2', '3'], "The day's speech spend ÷ SQ answers. Longer answers (phases 2–3) raise it."),
+  m('cost_speech_per_sq_inr', 'Speech-to-text ₹ per Speaking answer', 'cost', 'bills', '₹', 'context', ['0', '2', '3'], "The day's speech spend (Google + estimated AssemblyAI) ÷ SQ answers. Longer answers (phases 2–3) raise it."),
   m('cost_marking_per_answer_inr', 'Marking ₹ per marked answer', 'cost', 'bills', '₹', 'down', ['0'], "The day's marking spend ÷ non-empty answers."),
   m('cost_per_answer_inr', 'AI ₹ per answer', 'cost', 'bills', '₹', 'context', ['0'], 'Speech + marking ÷ SQ/WQ answers.'),
   m('cost_per_finished_sw_attempt_inr', 'AI ₹ per finished attempt', 'cost', 'bills', '₹', 'down', ['0', '1'], 'Speech + marking ÷ finished attempts with SQ/WQ answers.'),
@@ -297,6 +308,9 @@ export interface MetricEvent extends QuizEvent {
   inApp: boolean
 }
 
+/** Estimated AssemblyAI spend in ₹ for `seconds` of billed audio. */
+export const assemblyaiInr = (seconds: number, usdInr = USD_INR) => (seconds / 3600) * ASSEMBLYAI_USD_PER_HOUR * usdInr
+
 export const STUCK = { feedbackWithinMs: 10 * 60_000, movedOnWithinMs: 30 * 60_000 }
 
 const SW = new Set(['SQ', 'WQ'])
@@ -313,7 +327,7 @@ export function eventSegments(e: MetricEvent) {
  * `events` may run past `to` (lookahead for "stuck after a timeout"); only events on days in
  * [from, to) are counted. `dayOf` maps epoch ms to the IST day label.
  */
-export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => string, from: string, to: string) {
+export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => string, from: string, to: string, usdInr = USD_INR) {
   const acc = new Acc()
   const sorted = [...events].sort((a, b) => a.at - b.at)
   const byUser = new Map<number, MetricEvent[]>()
@@ -322,6 +336,7 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
     byUser.get(e.userId)!.push(e)
   }
   const recordings = new Map<string, { day: string; segments: string[]; stops: number }>()
+  const assemblySeconds = new Map<string, number>()
 
   for (const e of sorted) {
     const day = dayOf(e.at)
@@ -367,6 +382,21 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
       case 'quiz_stt_result':
         acc.rate(day, 'ev_stt_no_speech_share', s, e.outcome === 'no_speech')
         acc.rate(day, 'ev_stt_failed_share', s, e.outcome === 'failed')
+        if (e.outcome === 'ok') {
+          // Events from before the provider switch carry no props: Google, no fallback.
+          const assembly = e.provider === 'assemblyai'
+          // The shares are for Speaking answers (SQ) only: Pronunciation results must not dilute them.
+          if (type === 'SQ') {
+            acc.rate(day, 'stt_assemblyai_share', s, assembly)
+            // The server reports a fallback as provider google + fallback 1, so an AssemblyAI attempt is either.
+            const fellBack = e.fallback === true
+            if (assembly || fellBack) acc.rate(day, 'stt_fallback_share', s, fellBack)
+          }
+          // Only AssemblyAI-billed seconds are AssemblyAI spend (a fallback's seconds are Google's).
+          if (assembly) {
+            if (e.billedS !== null && e.billedS !== undefined && e.billedS > 0) assemblySeconds.set(day, (assemblySeconds.get(day) ?? 0) + e.billedS)
+          }
+        }
         break
       case 'quiz_eval_result':
         acc.rate(day, 'ev_eval_failed_share', s, e.outcome === 'failed')
@@ -386,6 +416,7 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
     }
   }
   for (const r of recordings.values()) acc.rate(r.day, 'ev_rerecord_share', r.segments, r.stops > 1)
+  for (const [day, seconds] of assemblySeconds) acc.set(day, 'cost_speech_assemblyai_inr', assemblyaiInr(seconds, usdInr), 1, 'estimated')
   return acc.rows()
 }
 
@@ -419,6 +450,8 @@ export interface CostDay {
   /** OpenAI usage for the quiz keys; null when not reported. */
   openaiRequests: number | null
   openaiTokens: number | null
+  /** Estimated AssemblyAI spend for the day (from quiz_stt_result billed_s); absent = none. */
+  assemblyaiInr?: number
 }
 
 const WORST: Basis[] = ['estimated', 'usage', 'actual']
@@ -427,13 +460,17 @@ export const worstBasis = (...b: Basis[]) => WORST.find((x) => b.includes(x)) ??
 export function costMetrics(days: CostDay[]) {
   const acc = new Acc()
   for (const c of days) {
-    const both = worstBasis(c.speechBasis, c.markingBasis)
+    const aai = c.assemblyaiInr ?? 0
+    const speechAll = c.speechInr + aai
+    // AssemblyAI's share is always an estimate, so it weakens the basis of the combined figure
+    const speechAllBasis = aai > 0 ? worstBasis(c.speechBasis, 'estimated') : c.speechBasis
+    const both = worstBasis(speechAllBasis, c.markingBasis)
     acc.set(c.day, 'cost_speech_inr', c.speechInr, 1, c.speechBasis)
     acc.set(c.day, 'cost_marking_inr', c.markingInr, 1, c.markingBasis)
-    if (c.sqAnswers) acc.set(c.day, 'cost_speech_per_sq_inr', c.speechInr, c.sqAnswers, c.speechBasis)
+    if (c.sqAnswers) acc.set(c.day, 'cost_speech_per_sq_inr', speechAll, c.sqAnswers, speechAllBasis)
     if (c.markedAnswers) acc.set(c.day, 'cost_marking_per_answer_inr', c.markingInr, c.markedAnswers, c.markingBasis)
-    if (c.answers) acc.set(c.day, 'cost_per_answer_inr', c.speechInr + c.markingInr, c.answers, both)
-    if (c.finishedSwAttempts) acc.set(c.day, 'cost_per_finished_sw_attempt_inr', c.speechInr + c.markingInr, c.finishedSwAttempts, both)
+    if (c.answers) acc.set(c.day, 'cost_per_answer_inr', speechAll + c.markingInr, c.answers, both)
+    if (c.finishedSwAttempts) acc.set(c.day, 'cost_per_finished_sw_attempt_inr', speechAll + c.markingInr, c.finishedSwAttempts, both)
     if (c.billedSeconds !== null && c.sqAnswers) acc.set(c.day, 'stt_billed_seconds_per_sq', c.billedSeconds, c.sqAnswers, 'actual')
     if (c.openaiRequests !== null && c.markedAnswers) acc.set(c.day, 'openai_requests_per_marked', c.openaiRequests, c.markedAnswers, 'usage')
     if (c.openaiTokens !== null && c.markedAnswers) acc.set(c.day, 'openai_tokens_per_marked', c.openaiTokens, c.markedAnswers, 'usage')

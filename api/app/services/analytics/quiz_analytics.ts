@@ -203,6 +203,12 @@ export interface QuizEvent {
   timedOut: boolean | null
   hadAnswer: boolean | null
   questionType: string | null
+  /** quiz_stt_result: 'google' | 'assemblyai'; absent on events from before the provider switch (treat as Google). */
+  provider?: string | null
+  /** quiz_stt_result: AssemblyAI was tried and the answer fell back to Google (the event then has provider google). */
+  fallback?: boolean | null
+  /** quiz_stt_result: audio seconds billed by the provider (0.1 precision). */
+  billedS?: number | null
 }
 
 class QuizAnalytics {
@@ -465,6 +471,7 @@ class QuizAnalytics {
          ${m('error', 'm_error')}, ${m('reason', 'm_reason')}, ${m('outcome', 'm_outcome')}, ${m('stage', 'm_stage')},
          ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')},
          ${m('question_id', 'm_question_id')}, ${m('question_type', 'm_question_type')}, ${m('os', 'm_os')}, ${m('in_app', 'm_in_app')},
+         ${m('provider', 'm_provider')}, ${m('fallback', 'm_fallback')}, ${m('billed_s', 'm_billed_s')},
          ${sessions && schema.has('student_sessions', 'device') ? 's.device' : 'NULL'} AS device,
          ${sessions && schema.has('student_sessions', 'app_version') ? 's.app_version' : 'NULL'} AS app_version
        FROM student_activity_events e
@@ -489,6 +496,9 @@ class QuizAnalytics {
       timedOut: r.m_timed_out === null || r.m_timed_out === undefined ? null : boolOrNull(r.m_timed_out),
       hadAnswer: r.m_had_answer === null || r.m_had_answer === undefined ? null : boolOrNull(r.m_had_answer),
       questionType: text(r.m_question_type, 16),
+      provider: text(r.m_provider, 16),
+      fallback: boolOrNull(r.m_fallback),
+      billedS: numOrNull(r.m_billed_s),
       device: text(r.device, 16),
       appVersion: text(r.app_version, 32),
       os: text(r.m_os, 16),
@@ -540,7 +550,8 @@ class QuizAnalytics {
         `SELECT event_type, user_id, ${has('user_quiz_log_id') ? 'user_quiz_log_id' : 'NULL'} AS log_id, resource_id, created_at_ms, duration_sec,
            ${m('error', 'm_error')}, ${m('reason', 'm_reason')}, ${m('outcome', 'm_outcome')}, ${m('stage', 'm_stage')},
            ${m('ms', 'm_ms')}, ${m('seconds', 'm_seconds')}, ${m('timed_out', 'm_timed_out')}, ${m('had_answer', 'm_had_answer')},
-           ${m('question_id', 'm_question_id')}, ${m('question_type', 'm_question_type')}
+           ${m('question_id', 'm_question_id')}, ${m('question_type', 'm_question_type')},
+           ${m('provider', 'm_provider')}, ${m('fallback', 'm_fallback')}, ${m('billed_s', 'm_billed_s')}
          FROM student_activity_events
          WHERE event_type IN (${detailed.map(() => '?').join(', ')}) AND created_at_ms >= ?`,
         [...detailed, sinceMs]
@@ -566,6 +577,9 @@ class QuizAnalytics {
           timedOut: r.m_timed_out === null || r.m_timed_out === undefined ? null : boolOrNull(r.m_timed_out),
           hadAnswer: r.m_had_answer === null || r.m_had_answer === undefined ? null : boolOrNull(r.m_had_answer),
           questionType: text(r.m_question_type, 8),
+          provider: text(r.m_provider, 16),
+          fallback: boolOrNull(r.m_fallback),
+          billedS: numOrNull(r.m_billed_s),
         })),
       }
     })
@@ -775,6 +789,9 @@ class QuizAnalytics {
       perQuestion.set(k, (perQuestion.get(k) ?? 0) + 1)
     }
     const stt = of('quiz_stt_result')
+    const sttOk = stt.filter((e) => e.outcome === 'ok')
+    // The provider shares are for Speaking answers only; Pronunciation results must not dilute them.
+    const sttOkSq = sttOk.filter((e) => e.questionType === 'SQ')
     const evals = of('quiz_eval_result')
     const timeouts = of('quiz_question_timeout')
     const submitted = of('quiz_answer_submitted')
@@ -800,6 +817,9 @@ class QuizAnalytics {
         noSpeechShare: share(stt.filter((e) => e.outcome === 'no_speech').length, stt.length),
         failedShare: share(stt.filter((e) => e.outcome === 'failed').length, stt.length),
         ms: summary(stt.flatMap((e) => (e.ms !== null && e.outcome === 'ok' ? [e.ms] : []))),
+        assemblyaiShare: share(sttOkSq.filter((e) => e.provider === 'assemblyai').length, sttOkSq.length),
+        fallbackShare: share(sttOkSq.filter((e) => e.fallback === true).length, sttOkSq.filter((e) => e.provider === 'assemblyai' || e.fallback === true).length),
+        assemblyaiBilledSeconds: Math.round(sttOk.reduce((t, e) => t + (e.provider === 'assemblyai' ? (e.billedS ?? 0) : 0), 0) * 10) / 10,
       },
       marking: {
         results: evals.length,

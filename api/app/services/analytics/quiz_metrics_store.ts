@@ -6,6 +6,7 @@ import {
   METRICS,
   METRIC_BY_KEY,
   answerMetrics,
+  assemblyaiInr,
   attemptMetrics,
   compareWindows,
   costMetrics,
@@ -15,6 +16,7 @@ import {
   type AttemptDevice,
   type AttemptRow,
   type CostDay,
+  type MetricEvent,
   type MetricRow,
 } from '#services/analytics/quiz_metrics'
 import { allocate, type AnswerFacts, type DayActuals, type Rates } from '#services/analytics/quiz_allocation'
@@ -157,7 +159,7 @@ class QuizMetricsStore {
     const rows: MetricRow[] = [
       ...answerMetrics(answers, answerDevice, from, to),
       ...attemptMetrics(attempts, attemptDevice, from, to),
-      ...eventMetrics(events, dayOf, from, to),
+      ...eventMetrics(events, dayOf, from, to, ctx.model.usdToInr),
       ...costMetrics(this.costDays(fromDay, toDay, answers, attempts, events, providerRows, ctx)),
     ]
     const { written, kept } = await this.store(rows, from, to, ctx.force)
@@ -169,7 +171,7 @@ class QuizMetricsStore {
     toDay: number,
     answers: AnswerRow[],
     attempts: AttemptRow[],
-    events: Parameters<typeof quizAnalytics.recordedSeconds>[1],
+    events: MetricEvent[],
     rawRows: Record<string, unknown>[],
     ctx: { model: Awaited<ReturnType<typeof costModelStore.get>>; status: Awaited<ReturnType<typeof providerSync.status>> }
   ): CostDay[] {
@@ -212,6 +214,12 @@ class QuizMetricsStore {
       return rateMemo.get(day)!
     }
     const { days: pools } = allocate(facts, actuals, ratesOn)
+    const assemblySeconds = new Map<string, number>()
+    for (const e of events) {
+      if (e.type !== 'quiz_stt_result' || e.outcome !== 'ok' || e.provider !== 'assemblyai' || !e.billedS || e.billedS <= 0) continue
+      const d = istDayLabel(istDayOf(e.at))
+      assemblySeconds.set(d, (assemblySeconds.get(d) ?? 0) + e.billedS)
+    }
 
     const out: CostDay[] = []
     for (const day of labels) {
@@ -250,6 +258,7 @@ class QuizMetricsStore {
         billedSeconds,
         openaiRequests,
         openaiTokens,
+        assemblyaiInr: assemblyaiInr(assemblySeconds.get(day) ?? 0, model.usdToInr),
       })
     }
     return out
