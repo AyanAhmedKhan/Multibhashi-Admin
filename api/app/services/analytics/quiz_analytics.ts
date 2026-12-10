@@ -205,7 +205,7 @@ export interface QuizEvent {
   questionType: string | null
   /** quiz_stt_result: 'google' | 'assemblyai'; absent on events from before the provider switch (treat as Google). */
   provider?: string | null
-  /** quiz_stt_result: AssemblyAI was tried and the answer fell back to Google. */
+  /** quiz_stt_result: AssemblyAI was tried and the answer fell back to Google (the event then has provider google). */
   fallback?: boolean | null
   /** quiz_stt_result: audio seconds billed by the provider (0.1 precision). */
   billedS?: number | null
@@ -816,7 +816,7 @@ class QuizAnalytics {
         failedShare: share(stt.filter((e) => e.outcome === 'failed').length, stt.length),
         ms: summary(stt.flatMap((e) => (e.ms !== null && e.outcome === 'ok' ? [e.ms] : []))),
         assemblyaiShare: share(sttOk.filter((e) => e.provider === 'assemblyai').length, sttOk.length),
-        fallbackShare: share(sttOk.filter((e) => e.provider === 'assemblyai' && e.fallback === true).length, sttOk.filter((e) => e.provider === 'assemblyai').length),
+        fallbackShare: share(sttOk.filter((e) => e.fallback === true).length, sttOk.filter((e) => e.provider === 'assemblyai' || e.fallback === true).length),
         assemblyaiBilledSeconds: Math.round(sttOk.reduce((t, e) => t + (e.provider === 'assemblyai' ? (e.billedS ?? 0) : 0), 0) * 10) / 10,
       },
       marking: {

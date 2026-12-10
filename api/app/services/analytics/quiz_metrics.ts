@@ -107,8 +107,8 @@ export const METRICS: MetricDef[] = [
   m('ev_submit_failed_rate', 'Submit failures per answer', 'rate', 'events', '%', 'down', ['1', '4'], 'quiz_submit_failed of quiz_answer_submitted (SQ/WQ).'),
   m('ev_stt_no_speech_share', 'Speech-to-text heard nothing', 'rate', 'events', '%', 'down', ['4'], 'quiz_stt_result no_speech, of all results.'),
   m('ev_stt_failed_share', 'Speech-to-text failed', 'rate', 'events', '%', 'down', ['0', '4'], 'quiz_stt_result failed, of all results.'),
-  m('stt_assemblyai_share', 'Speaking answers transcribed by AssemblyAI', 'rate', 'events', '%', 'context', [], 'quiz_stt_result ok with provider assemblyai, of all ok results (a missing provider counts as Google).'),
-  m('stt_fallback_share', 'AssemblyAI answers that fell back to Google', 'rate', 'events', '%', 'down', [], 'quiz_stt_result ok with fallback = 1, of the ok results with provider assemblyai.'),
+  m('stt_assemblyai_share', 'Speaking answers transcribed by AssemblyAI', 'rate', 'events', '%', 'context', [], 'quiz_stt_result ok with provider assemblyai, of all ok results (a missing provider counts as Google; fallback answers are Google answers).'),
+  m('stt_fallback_share', 'AssemblyAI answers that fell back to Google', 'rate', 'events', '%', 'down', [], 'quiz_stt_result ok with fallback = 1, of the AssemblyAI attempts (ok results with provider assemblyai or fallback = 1; a fallback answer is provider google).'),
   m('ev_eval_failed_share', 'Marking failed (app side)', 'rate', 'events', '%', 'down', ['0'], 'quiz_eval_result failed, of all results.'),
   m('ev_feedback_wait_ms', 'Wait from submit to feedback', 'distribution', 'events', 'ms', 'down', ['4'], 'quiz_feedback_shown ms.', WAIT_MS),
   m('ev_timeout_rate', 'Questions that timed out', 'rate', 'events', '%', 'down', ['2'], 'quiz_question_timeout of SQ/WQ questions shown.'),
@@ -386,8 +386,11 @@ export function eventMetrics(events: MetricEvent[], dayOf: (ms: number) => strin
           // Events from before the provider switch carry no props: Google, no fallback.
           const assembly = e.provider === 'assemblyai'
           acc.rate(day, 'stt_assemblyai_share', s, assembly)
+          // The server reports a fallback as provider google + fallback 1, so an AssemblyAI attempt is either.
+          const fellBack = e.fallback === true
+          if (assembly || fellBack) acc.rate(day, 'stt_fallback_share', s, fellBack)
+          // Only AssemblyAI-billed seconds are AssemblyAI spend (a fallback's seconds are Google's).
           if (assembly) {
-            acc.rate(day, 'stt_fallback_share', s, e.fallback === true)
             if (e.billedS !== null && e.billedS !== undefined && e.billedS > 0) assemblySeconds.set(day, (assemblySeconds.get(day) ?? 0) + e.billedS)
           }
         }

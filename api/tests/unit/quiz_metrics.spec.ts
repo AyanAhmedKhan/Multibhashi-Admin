@@ -254,18 +254,18 @@ test.group('Quiz metrics: app events', () => {
 
   test('speech-to-text provider share, fallback share and estimated AssemblyAI spend', ({ assert }) => {
     const rows = eventMetrics(
-      [stt(0, { provider: 'assemblyai', billedS: 3 }), stt(1, { provider: 'assemblyai', billedS: 6, fallback: true }), stt(2, { provider: 'google' })],
+      [stt(0, { provider: 'assemblyai', billedS: 3 }), stt(1, { provider: 'google', billedS: 6, fallback: true }), stt(2, { provider: 'google' })],
       dayOf,
       '2026-11-10',
       '2026-11-11'
     )
-    assert.deepInclude(one(rows, 'stt_assemblyai_share'), { num: 2, den: 3 })
+    assert.deepInclude(one(rows, 'stt_assemblyai_share'), { num: 1, den: 3 })
     assert.deepInclude(one(rows, 'stt_fallback_share'), { num: 1, den: 2 })
     const cost = one(rows, 'cost_speech_assemblyai_inr')
     assert.equal(cost.den, 1)
     assert.equal(cost.basis, 'estimated')
-    assert.closeTo(cost.num, (9 / 3600) * 0.22 * 92, 0.0001)
-    assert.closeTo(cost.num, 0.0506, 0.00005)
+    assert.closeTo(cost.num, (3 / 3600) * 0.22 * 92, 0.0001)
+    assert.closeTo(cost.num, 0.0169, 0.00005)
   })
 
   test('older events without the new props count as Google; non-ok results are not counted', ({ assert }) => {
